@@ -165,7 +165,18 @@ def identity(row):
     elif 'sedan' in body:
         result['body'] = 'sedan'
     description = str(row.get('description') or '').lower()
-    result['performance_variant'] = 'abarth' if 'abarth' in title else 'standard'
+    # Engines can be shared across vastly different variants. Do not mix
+    # ordinary Golf/Polo asking prices with GTI, GTE, GTD or Golf R.
+    variant = 'standard'
+    if result['brand'] == 'volkswagen' and result['model'] in ('golf', 'polo'):
+        trim = re.search(r'\b(gti|gtd|gte)\b', title)
+        if trim:
+            variant = trim.group(1)
+        elif result['model'] == 'golf' and re.search(r'\bgolf\s+(?:(?:[4-8]|iv|v|vi|vii|viii)\s+)?r\b(?![-\s]*line)', title):
+            variant = 'golf_r'
+    elif result['brand'] == 'fiat' and re.search(r'\babarth\b', title):
+        variant = 'abarth'
+    result['performance_variant'] = variant
     if not result['engine_l']:
         match = re.search(r'(?<!\d)([0-3][.,]\d)\s*(?:liter|benzine|diesel|16v|vvt|tsi|tce)\b', description)
         if match:
@@ -254,7 +265,8 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
         if checked < now - timedelta(days=21) or checked > now + timedelta(minutes=5):
             excluded_stale += 1
             continue
-        if row.get('reserved') or (row.get('price_type') != 'FIXED' and not (allow_legacy and not row.get('price_type'))):
+        if (row.get('reserved') or row.get('unavailable')
+                or (row.get('price_type') != 'FIXED' and not (allow_legacy and not row.get('price_type')))):
             excluded['price_type_or_reserved'] += 1
             continue
         price = row.get('price')
