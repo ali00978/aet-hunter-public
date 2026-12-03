@@ -2680,12 +2680,16 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
             continue
         best.append(url)
         used.add(key)
-    # A price visible as a FIXED asking price is stronger evidence for a
-    # purchase check than a still-unverified search-card price hint. The
-    # former must win the 80% purchase budget even when the original queue
-    # already contains enough hint-only cards to fill that allowance.
-    # Python's stable sort preserves the existing ranking within each tier.
-    best.sort(key=lambda url: detail_research_category(url, facts) != 'affordable_fixed')
+    # Fixed prices retain priority over hints. Within either group, do not
+    # let stale/unknown-seller entries from the original queue take scarce
+    # purchase checks from never-opened cards with private-seller evidence.
+    checked_ids = {listing_id(url) for url in history}
+    def purchase_rank(url):
+        fact = facts[url]
+        return (detail_research_category(url, facts) != 'affordable_fixed',
+                seller_evidence(fact)['seller_type'] != 'particulier',
+                listing_id(url) in checked_ids)
+    best.sort(key=purchase_rank)
     budget = max(1, (limit * 4) // 5)
     promoted = best[:budget]
     used = {listing_id(url) for url in promoted}
@@ -3307,6 +3311,12 @@ def main():
         detail_links, search_groups, last_checked, cooldown, time.time(),
         search_facts, delivered_to_pro, detail_budget, cached_urls=cached_urls,
         priorities=card_priorities)
+    # Report the actual final plan, not the pre-prioritization mix.
+    for category in ('affordable_fixed', 'unverified_price_hint', 'bid_or_request',
+                     'reference', 'unknown', 'clear_risk'):
+        detail_selection_mix[category] = 0
+    for url in detail_links:
+        detail_selection_mix[detail_research_category(url, search_facts)] += 1
     detail_selection_mix['new_delivery_refills'] = new_delivery_refills
     detail_selection_mix['total_selected'] = len(detail_links)
     detail_selection_mix['post_mix_slots_refilled'] = post_mix_slots_refilled

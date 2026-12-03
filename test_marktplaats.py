@@ -69,6 +69,25 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(added, 2)
         self.assertEqual(len(chosen), 3)
 
+    def test_private_fresh_fixed_cards_win_over_preselected_rechecks(self):
+        now = datetime.now(timezone.utc)
+        old, unknown, fresh, delayed, ref = [
+            URL.replace("m123", f"m{n}") for n in range(81100, 81105)]
+        facts = {
+            old: {"price_type": "FIXED", "price": 1200, "seller_type": "particulier"},
+            unknown: {"price_type": "FIXED", "price": 1000},
+            fresh: {"price_type": "FIXED", "price": 1600, "seller_type": "particulier"},
+            delayed: {"price_type": "FIXED", "price": 900, "seller_type": "particulier"},
+            ref: {"price_type": "FIXED", "price": 9000},
+        }
+        from datetime import timedelta
+        chosen, added = scanner.prioritize_undelivered_purchase_details(
+            [old, unknown, ref], [[fresh, delayed]], {old: (now - timedelta(days=3)).isoformat()},
+            {delayed: now.timestamp() + 60}, now.timestamp(), facts, set(), 3)
+        self.assertEqual(chosen, [fresh, old, unknown])
+        self.assertEqual(added, 1)
+        self.assertNotIn(delayed, chosen)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
@@ -425,6 +444,37 @@ class VariantRegressionTests(unittest.TestCase):
         self.assertEqual(identity({'title': 'Suzuki Swift 2005', 'description': 'Swift 1.3 benzine'})['engine_l'], '1.3')
         self.assertEqual(identity({'title': 'Toyota Aygo 1.0 MMT'})['transmission'], 'automaat')
         self.assertEqual(identity({'title': 'Fiat 500 Abarth'})['performance_variant'], 'abarth')
+
+    def test_golf_r_line_is_not_a_golf_r(self):
+        from marktplaats_market import identity
+        base = {'url': URL.replace('/opel/', '/volkswagen/')}
+        self.assertEqual(identity({**base, 'title': 'Golf VII R-Line 2.0'})[
+            'performance_variant'], 'standard')
+        self.assertEqual(identity({**base, 'title': 'Golf 7 R 2.0'})[
+            'performance_variant'], 'golf_r')
+
+    def test_market_ignores_unavailable_ads_and_expensive_golf_trims(self):
+        from marktplaats_market import market_comparison
+        item = {'url': URL.replace('/opel/', '/volkswagen/'),
+                'title': 'Volkswagen Golf 2.0', 'year': 2011,
+                'mileage': 150000, 'price': 1800}
+        now = datetime.now(timezone.utc).isoformat()
+        rows = []
+        for n, (trim, price, unavailable) in enumerate((
+                ('', 2400, False), ('', 2600, False), ('R-Line', 2800, False),
+                ('GTI', 7300, False), ('GTD', 5200, False), ('', 4800, True)), 1200):
+            rows.append({**item, 'url': item['url'].replace('m123-', f'm{n}-'),
+                         'title': f'Volkswagen Golf 2.0 {trim}',
+                         'price': price, 'price_type': 'FIXED',
+                         'checked_at': now, 'unavailable': unavailable})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'refs.json'
+            path.write_text(json.dumps(rows))
+            comparison = market_comparison(item, path)
+        self.assertEqual(comparison['status'], 'indicatieve_vraagprijzen')
+        self.assertEqual(comparison['sample_size'], 3)
+        self.assertEqual(comparison['median_asking_price_eur'], 2600)
+        self.assertEqual(comparison['excluded_variant_conflicts'], 2)
 
     def test_unknown_engine_must_not_mix_different_variants(self):
         from marktplaats_market import market_comparison
