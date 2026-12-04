@@ -161,6 +161,21 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(chosen[0], local)
         self.assertEqual(added, 1)
 
+    def test_large_research_pool_preserves_hundred_unsent_ads(self):
+        now = datetime.now(timezone.utc)
+        old = [URL.replace("m123", f"m{n}") for n in range(84000, 84200)]
+        fresh = [URL.replace("m123", f"m{n}") for n in range(84300, 84400)]
+        rows = [{"url": u, "seller_type": "particulier", "price_type": "FIXED",
+                 "price": 1200, "score": 100 if u in old else 30,
+                 "checked_at": now.isoformat()} for u in old + fresh]
+        delivered = {"marktplaats:" + scanner.listing_id(u) for u in old}
+        with patch("marktplaats_potential._candidate", side_effect=lambda row, *_: row):
+            chosen, reserved = scanner.comparison_research_shortlist(
+                rows, now, limit=200, reserve=20, delivered_ids=delivered,
+                new_reserve=100)
+        self.assertEqual(len(chosen), 200)
+        self.assertTrue(set(fresh).issubset({r["url"] for r in chosen}))
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
