@@ -88,6 +88,35 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(added, 1)
         self.assertNotIn(delayed, chosen)
 
+    def test_delivered_stock_cannot_hide_new_purchase_cards(self):
+        old = [URL.replace("m123", f"m{n}") for n in range(83000, 83020)]
+        new = [URL.replace("m123", f"m{n}") for n in range(83100, 83104)]
+        facts = {u: {"price_type": "FIXED", "price": 1200,
+                     "seller_type": "particulier"} for u in old + new}
+        # Delivered cards have stronger generic discovery ranks, enough to
+        # fill the former 4x local selection window.
+        priorities = {u: (-5, 0) for u in old}
+        priorities.update({u: (-1, 0) for u in new})
+        delivered = {"marktplaats:" + scanner.listing_id(u) for u in old}
+        chosen, added = scanner.prioritize_undelivered_purchase_details(
+            old[:3], [old + new], {}, {}, 1000, facts, delivered, 3,
+            priorities=priorities)
+        self.assertEqual(chosen[:2], new[:2])
+        self.assertEqual(added, 2)
+        self.assertEqual(len(chosen), 3)
+
+    def test_unused_purchase_slots_refill_without_overriding_cooldown(self):
+        urls = [URL.replace("m123", f"m{n}") for n in range(83200, 83207)]
+        facts = {u: {"price_type": "FIXED", "price": 1200,
+                     "seller_type": "particulier"} for u in urls}
+        facts[urls[-1]]["unavailable"] = True
+        chosen, added = scanner.prioritize_undelivered_purchase_details(
+            [], [urls], {}, {urls[-2]: 2000}, 1000, facts, set(), 5)
+        self.assertEqual(chosen, urls[:5])
+        self.assertEqual(added, 5)
+        self.assertNotIn(urls[-2], chosen)
+        self.assertNotIn(urls[-1], chosen)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
