@@ -1245,7 +1245,7 @@ def scan_health_label(run_blocked, search_errors, detail_errors,
 
 
 def ready_purchase_backlog(pending, last_checked, cooldown, now, cached_urls=None,
-                           limit=60):
+                           limit=60, delivered_ids=None):
     """Count eligible purchase prospects, not dealer references or bid-only ads.
 
     The queue often contains hundreds of listings above the purchase budget.
@@ -1253,7 +1253,10 @@ def ready_purchase_backlog(pending, last_checked, cooldown, now, cached_urls=Non
     fixed-price facts or explicit *unverified* search-card price hints only.
     """
     candidates = []
+    delivered_ids = delivered_ids or set()
     for url, row in pending.items():
+        if 'marktplaats:' + listing_id(url) in delivered_ids:
+            continue
         fact = row.get('facts') if isinstance(row, dict) else None
         if (not isinstance(fact, dict) or fact.get('reserved')
                 or fact.get('seller_type') == 'handelaar'
@@ -1277,9 +1280,10 @@ def ready_purchase_backlog(pending, last_checked, cooldown, now, cached_urls=Non
 
 
 def backlog_search_plan(queries, pending, last_checked, cooldown, now, previous,
-                        cached_urls=None):
+                        cached_urls=None, delivered_ids=None):
     affordable_ready = ready_purchase_backlog(
-        pending, last_checked, cooldown, now, cached_urls=cached_urls, limit=40)
+        pending, last_checked, cooldown, now, cached_urls=cached_urls, limit=40,
+        delivered_ids=delivered_ids)
     # Even a rich backlog is not a reason to halt discovery completely.
     # Keep search volume bounded when the last successful scan is very recent.
     recent_success = False
@@ -1292,7 +1296,17 @@ def backlog_search_plan(queries, pending, last_checked, cooldown, now, previous,
     except (ValueError, TypeError, OverflowError):
         pass
     if len(affordable_ready) >= 40:
-        return queries[::3][:6]
+        # Do not let a queued backlog suppress fresh discovery after a missed
+        # or delayed scan. Only reduce the portfolio on genuinely recent runs.
+        try:
+            last_scan = datetime.fromisoformat(str(previous.get('checked_at')).replace('Z', '+00:00'))
+            backlog_recent = (last_scan.tzinfo is not None
+                              and timedelta(0) <= now - last_scan <= timedelta(hours=3)
+                              and previous.get('scan_health') == 'ok')
+        except (ValueError, TypeError, OverflowError, AttributeError):
+            backlog_recent = False
+        if backlog_recent:
+            return queries[::2][:14]
     if recent_success:
         utilization = previous.get('detail_budget_utilization_pct')
         if (isinstance(utilization, (int, float)) and not isinstance(utilization, bool)
@@ -2849,7 +2863,8 @@ def main():
         cached_records = []
         cached_urls = set()
     affordable_backlog_ready_at_start = len(ready_purchase_backlog(
-        pending, last_checked, cooldown, run_now, cached_urls=cached_urls))
+        pending, last_checked, cooldown, run_now, cached_urls=cached_urls,
+        delivered_ids=delivered_to_pro))
     # Reallocate a few existing searches towards motivated sellers and
     # age-specific models only when genuinely NEW affordable cards run dry.
     # Discovery remains capped at SEARCHES_PER_RUN; preserve broad coverage.
@@ -2861,7 +2876,7 @@ def main():
             selected_queries[pos], metric_history, scan_slot+i)
     selected_queries = backlog_search_plan(
         selected_queries, pending, last_checked, cooldown, run_now,
-        previous_status, cached_urls=cached_urls)
+        previous_status, cached_urls=cached_urls, delivered_ids=delivered_to_pro)
     try:
         prior_candidates = json.loads(OUTPUT.read_text(encoding='utf-8'))
     except (OSError, ValueError):
