@@ -117,6 +117,36 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertNotIn(urls[-2], chosen)
         self.assertNotIn(urls[-1], chosen)
 
+    def test_delivered_backlog_does_not_reduce_model_searches(self):
+        now = datetime.now(timezone.utc)
+        urls = [URL.replace("m123", f"m{n}") for n in range(84000, 84045)]
+        pending = {u: {"facts": {"price_type": "FIXED", "price": 1200,
+                                "seller_type": "particulier"}} for u in urls}
+        delivered = {"marktplaats:" + scanner.listing_id(u) for u in urls}
+        queries = list(range(28))
+        previous = {"checked_at": now.isoformat(), "scan_health": "ok"}
+        from datetime import timedelta
+        previous["checked_at"] = (now - timedelta(hours=2)).isoformat()
+        self.assertEqual(scanner.ready_purchase_backlog(
+            pending, {}, {}, now, delivered_ids=delivered), [])
+        self.assertEqual(scanner.backlog_search_plan(
+            queries, pending, {}, {}, now, previous, delivered_ids=delivered), queries)
+
+    def test_delayed_scan_preserves_full_discovery_even_with_backlog(self):
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        urls = [URL.replace("m123", f"m{n}") for n in range(84100, 84145)]
+        pending = {u: {"facts": {"price_type": "FIXED", "price": 1200,
+                                "seller_type": "particulier"}} for u in urls}
+        queries = list(range(28))
+        recent = {"checked_at": (now - timedelta(hours=2)).isoformat(),
+                  "scan_health": "ok"}
+        delayed = {**recent, "checked_at": (now - timedelta(hours=5)).isoformat()}
+        self.assertEqual(scanner.backlog_search_plan(
+            queries, pending, {}, {}, now, recent), queries[::2])
+        self.assertEqual(scanner.backlog_search_plan(
+            queries, pending, {}, {}, now, delayed), queries)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
