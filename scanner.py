@@ -2660,11 +2660,23 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
         if isinstance(key, str) and re.fullmatch(r"marktplaats:[ma][0-9]+", key)
     }
     facts = facts if isinstance(facts, dict) else {}
-    eligible = select_diverse_detail_links(
-        groups, history, cooldown, now_ts,
-        limit=min(sum(len(group) for group in groups), limit * 4),
-        cached_urls=cached_urls, priorities=priorities, facts=facts)
     priority_types = ('affordable_fixed', 'unverified_price_hint')
+    # Filter out already delivered and non-purchase cards BEFORE the bounded
+    # diversity selection. Otherwise a large historical stock can fill its
+    # entire local window while fresh affordable cars remain undiscovered.
+    def purchase_candidate(url):
+        fact = facts.get(url)
+        return (listing_id(url) not in delivered_ids
+                and detail_research_category(url, facts) in priority_types
+                and isinstance(fact, dict)
+                and not unsafe_for_purchase_shortlist(fact))
+
+    purchase_groups = [[url for url in group if purchase_candidate(url)]
+                       for group in groups]
+    eligible = select_diverse_detail_links(
+        purchase_groups, history, cooldown, now_ts,
+        limit=min(sum(len(group) for group in purchase_groups), limit * 4),
+        cached_urls=cached_urls, priorities=priorities, facts=facts)
     # Original choices keep their rank; new alternatives can replace only
     # old/dealer/reference slots, never push aside stronger already-selected
     # never-delivered purchase candidates.
@@ -2700,6 +2712,16 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
             remainder.append(url)
             used.add(key)
     result = (promoted + remainder)[:limit]
+    # The 80% target reserves room for existing comparison/research slots;
+    # it is not a reason to leave real request capacity empty. Only fill
+    # otherwise unused slots with already eligible, undelivered buy cards.
+    used = {listing_id(url) for url in result}
+    for url in best[budget:]:
+        if len(result) >= limit:
+            break
+        if listing_id(url) not in used:
+            result.append(url)
+            used.add(listing_id(url))
     selected_ids = {listing_id(url) for url in selected}
     added = sum(listing_id(url) not in selected_ids for url in result)
     return result, added
