@@ -3654,8 +3654,8 @@ def main():
                               -int(x.get('score') or 0)))
     older = [row for row in older if row.get('buyer_queue') != 'uitsluiten']
     visible, retained_comparison_research = comparison_research_shortlist(
-        results + older, datetime.now(timezone.utc), limit=100, reserve=20,
-        delivered_ids=delivered_to_pro, new_reserve=50)
+        results + older, datetime.now(timezone.utc), limit=200, reserve=20,
+        delivered_ids=delivered_to_pro, new_reserve=100)
     write_json_state(OUTPUT, visible)
     # Separate fresh, actionable review list from the historical 100-ad research archive.
     hotlist = []
