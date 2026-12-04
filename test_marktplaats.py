@@ -147,6 +147,20 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(scanner.backlog_search_plan(
             queries, pending, {}, {}, now, delayed), queries)
 
+    def test_outside_region_cards_do_not_use_purchase_priority(self):
+        far, local, unknown = [URL.replace("m123", f"m{n}") for n in range(83400, 83403)]
+        facts = {u: {"price_type": "FIXED", "price": 1200,
+                     "seller_type": "particulier"} for u in (far, local, unknown)}
+        facts[far]["location"] = "Maastricht (LB)"
+        facts[local]["location"] = "Almere"
+        self.assertEqual(scanner.detail_research_category(far, facts), "reference")
+        self.assertEqual(scanner.detail_research_category(local, facts), "affordable_fixed")
+        self.assertEqual(scanner.detail_research_category(unknown, facts), "affordable_fixed")
+        chosen, added = scanner.prioritize_undelivered_purchase_details(
+            [far], [[far, local, unknown]], {}, {}, 1000, facts, set(), 2)
+        self.assertEqual(chosen[0], local)
+        self.assertEqual(added, 1)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
