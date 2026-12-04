@@ -83,7 +83,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
         self.assertEqual(
             runtime.safe_marktplaats_research_counts({'research_diagnostics':values}),
             {**dict.fromkeys(('invalid_or_excluded','vehicle_warnings',
-                              'unverified_seller_bid'),0),**values})
+                              'unverified_seller_bid','outside_almere_area'),0),**values})
         for modified in ({**values,'source_records':8},
                          {**values,'dealer':True},
                          {**values,'selected_search_cards':2},
@@ -91,6 +91,15 @@ class StandaloneRuntimeTests(unittest.TestCase):
             self.assertIsNone(runtime.safe_marktplaats_research_counts(
                 {'research_diagnostics':modified}))
         self.assertIsNone(runtime.safe_marktplaats_research_counts({}))
+
+    def test_regional_exclusions_preserve_live_funnel(self):
+        values = {'source_records': 5, 'eligible': 2, 'outside_almere_area': 3,
+                  'unique_after_filter': 2, 'selected': 2, 'selected_fixed_prices': 2}
+        result = runtime.safe_marktplaats_research_counts({'research_diagnostics': values})
+        self.assertIsNotNone(result)
+        self.assertEqual(result['outside_almere_area'], 3)
+        self.assertIsNone(runtime.safe_marktplaats_research_counts(
+            {'research_diagnostics': {**values, 'outside_almere_area': 2}}))
 
     def test_price_funnel_counts_reject_inconsistent_or_excess_bids(self):
         valid={'source_records':3,'eligible':3,'unique_after_filter':3,
