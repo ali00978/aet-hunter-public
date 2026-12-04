@@ -132,7 +132,7 @@ def safe_marktplaats_research_counts(feed):
         return None
     fields = ("source_records", "eligible", "invalid_or_excluded",
               "stale", "technical_risk", "vehicle_warnings", "dealer",
-              "unverified_seller_bid", "price_ineligible",
+              "unverified_seller_bid", "price_ineligible", "outside_almere_area",
               "previously_delivered", "duplicate", "unique_after_filter",
               "selected", "selected_unknown_seller", "selected_search_cards",
               "selected_fixed_prices", "selected_bid_prices")
@@ -140,7 +140,7 @@ def safe_marktplaats_research_counts(feed):
            for k in fields):
         return None
     numbers = {k:values.get(k,0) for k in fields}
-    rejected = sum(numbers[k] for k in fields[2:9])
+    rejected = sum(numbers[k] for k in fields[2:10])
     if (numbers["source_records"] != numbers["eligible"]+rejected or
             numbers["eligible"] != numbers["previously_delivered"]+
             numbers["duplicate"]+numbers["unique_after_filter"] or
@@ -475,6 +475,10 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                       ", afgekeurd_verlopen=" + str(stats["stale"]) +
                       ", technisch_risico=" + str(stats["technical_risk"]) +
                       ", handelaren=" + str(stats["dealer"]) +
+                      ", buiten_regio=" + str(stats["outside_almere_area"]) +
+                      ", ongeldig_of_uitgesloten=" + str(stats["invalid_or_excluded"]) +
+                      ", voertuigwaarschuwingen=" + str(stats["vehicle_warnings"]) +
+                      ", biedingen_onbekende_verkoper=" + str(stats["unverified_seller_bid"]) +
                       ", ongeldige_prijs=" + str(stats["price_ineligible"]) +
                       ", eerder_doorgestuurd=" +
                       str(stats["previously_delivered"]) +

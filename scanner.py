@@ -2043,6 +2043,12 @@ def detail_research_category(url, facts):
     price = fact.get('price')
     if fact.get('seller_type') == 'handelaar':
         return 'reference'
+    # Known out-of-area cars cannot be delivered to AET Pro as purchases.
+    # Preserve their limited reference use but never let them occupy the
+    # purchase-priority budget. Unknown locations are not rejected.
+    from hunter_pro_export import clearly_outside_almere_area
+    if clearly_outside_almere_area(fact.get('location')):
+        return 'reference'
     if kind in ('MIN_BID', 'FAST_BID', 'ON_REQUEST', 'SEE_DESCRIPTION'):
         return 'bid_or_request'
     if (kind == 'FIXED' and isinstance(price, (int, float))
