@@ -458,7 +458,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 target=root / "hunter_pro_export.json", feed=mp_feed)
             mp_limit = receiver_marktplaats_limit(endpoint)
             print("marktplaats: ontvangercapaciteit_per_batch=" + str(mp_limit),
-                  ", doel_nieuwe_autos=50", flush=True)
+                  ", doel_nieuwe_autos=50-100", flush=True)
             previously_sent = delivered_ids(checkpoint)
             print("marktplaats: historisch_ontvangen_ids=" +
                   str(len(previously_sent)), flush=True)
@@ -514,7 +514,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             path=root / "hunter_pro_combined.json", now=now,
             mp_feed=broader_mp_feed,
             known_mp_fingerprints=previous_mp_signatures,
-            mp_limit=50 if platform == "marktplaats" else mp_limit,
+            mp_limit=100 if platform == "marktplaats" else mp_limit,
             # Preserve Facebook's update semantics, but avoid starving new
             # cars when more than thirty eligible saved provider records exist.
             known_fb_ids=checkpoint["facebook"])
@@ -531,8 +531,8 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
               ", herhaald_overgeslagen=" + str(changes["repeated"]), flush=True)
         run_id, attempt = durable_scan_identity(env)
         # A currently deployed Worker may accept only 30 per request. Deliver
-        # up to 50 ACTUALLY unseen Marktplaats ads in independent, bounded
-        # batches (30+20) rather than claiming 50 while quietly truncating.
+        # up to 100 ACTUALLY unseen Marktplaats ads in independent, bounded
+        # batches (e.g. 30+30+30+10) without silently truncating.
         # Each batch gets a stable id and its own durable acknowledgement.
         # On partial failure already accepted cars remain remembered; the
         # unsent tail is retried on the next scan, never marked as delivered.

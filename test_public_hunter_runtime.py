@@ -576,8 +576,8 @@ class StandaloneRuntimeTests(unittest.TestCase):
 
 
 
-    def test_fifty_distinct_new_only_ads_split_at_legacy_receiver_limit(self):
-        """50 genuinely unseen ads means 30+20, then 20, then zero; never updates."""
+    def test_hundred_distinct_new_only_ads_split_at_legacy_receiver_limit(self):
+        """100 genuinely unseen ads means 30+30+30+10, then 20, then zero; never updates."""
         import scanner
         import hunter_feed
         import hunter_sync
@@ -601,7 +601,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 "price": 850 + n, "year": 2012, "mileage_km": 160000,
                 "checked_at": now.isoformat(),
                 "potential_category": "vaste_prijs",
-            } for n in range(70)]
+            } for n in range(120)]
             feed = {"version": 1, "generated_at": now.isoformat(),
                     "scan_checked_at": now.isoformat(), "archived": False,
                     "count": len(records), "cars": records}
@@ -618,9 +618,9 @@ class StandaloneRuntimeTests(unittest.TestCase):
                   patch.object(hunter_sync, "send", side_effect=send)):
                 self.assertEqual(runtime.run_platform("marktplaats", env=env), "synced")
                 self.assertEqual([len(x["scan"]["candidate_ids"]) for x in sent],
-                                 [30, 20])
+                                 [30, 30, 30, 10])
                 self.assertEqual(len({id_ for packet in sent
-                    for id_ in packet["scan"]["candidate_ids"]}), 50)
+                    for id_ in packet["scan"]["candidate_ids"]}), 100)
                 self.assertNotEqual(sent[0]["scan"]["id"], sent[1]["scan"]["id"])
                 first = {id_ for packet in sent
                          for id_ in packet["scan"]["candidate_ids"]}
