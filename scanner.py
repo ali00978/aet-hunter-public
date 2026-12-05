@@ -535,7 +535,11 @@ def search_card_sort_key(fact, card_text):
     priority = discovery_priority(fact)
     if over_purchase_mileage_limit(fact, card_text):
         return (False, (6, fact.get('price') or 99999))
-    if kind in (None, 'FIXED') and fact.get('seller_type') != 'handelaar':
+    from hunter_pro_export import clearly_outside_almere_area
+    if clearly_outside_almere_area(fact.get('location')):
+        return (False, (5, fact.get('price') or 99999))
+    if (kind in (None, 'FIXED') and fact.get('seller_type') != 'handelaar'
+            and (kind == 'FIXED' or not search_card_bid_or_request(card_text))):
         price = fact.get('price')
         if not isinstance(price, (int, float)) or isinstance(price, bool) or not finite_numeric_state(price):
             price = search_card_signals(card_text).get('price')
@@ -564,7 +568,8 @@ def search_card_vehicle_hints(fact):
     return year, km, verified['vehicle_data_warnings']
 
 
-def ranked_search_card(fact, card_text, already_checked=False, market_gap_rank=None):
+def ranked_search_card(fact, card_text, already_checked=False, market_gap_rank=None,
+                       already_delivered=False):
     """Prefer useful, never-checked >=2010 purchase stock before the page cap.
 
     This is ordering, never a claim that a search-card asking price or year
@@ -575,6 +580,9 @@ def ranked_search_card(fact, card_text, already_checked=False, market_gap_rank=N
         return (9, 9, 9, 9, base[1])
     if over_purchase_mileage_limit(fact, card_text):
         return (8, 8, 8, 8, base[1])
+    from hunter_pro_export import clearly_outside_almere_area
+    if isinstance(fact, dict) and clearly_outside_almere_area(fact.get('location')):
+        return (2, 0, 0, 0, base[1])
     fact = fact if isinstance(fact, dict) else {}
     priority = base[1]
     if market_gap_rank is not None:
@@ -596,7 +604,11 @@ def ranked_search_card(fact, card_text, already_checked=False, market_gap_rank=N
         1 if km is None else 2)
     if warnings:
         km_rank = 3
-    return (0, year_rank, int(bool(already_checked)), km_rank, priority)
+    # A cheap, previously delivered 2014 car must not hide an unseen 2009
+    # car behind the per-query limit. Keep year/odometer preferences within
+    # each freshness group; do not lower any purchase eligibility rules.
+    return (0, int(bool(already_delivered)), int(bool(already_checked)),
+            year_rank, km_rank, priority)
 
 
 def search_card_market_gap_rank(url, fact, card_text=''):
@@ -2996,7 +3008,8 @@ def main():
                 return ranked_search_card(
                     facts.get(link), card_text,
                     already_checked=listing_id(link) in checked_listing_ids_for_search,
-                    market_gap_rank=market_gap_rank(link, facts.get(link), card_text))
+                    market_gap_rank=market_gap_rank(link, facts.get(link), card_text),
+                    already_delivered='marktplaats:' + listing_id(link) in delivered_to_pro)
             hrefs.sort(key=card_rank)
             for href in hrefs:
                 link = normalize_link(href)
