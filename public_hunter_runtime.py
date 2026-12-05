@@ -384,6 +384,10 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 print("marktplaats: pagina's=" + str(totals[0]) +
                       ", advertenties=" + str(totals[1]) +
                       ", verzoeken=" + str(totals[2]), flush=True)
+            private_pages = status.get("private_brand_searches_completed")
+            if type(private_pages) is int and 0 <= private_pages <= 5:
+                print("marktplaats: particuliere_merkzoekpagina's=" + str(private_pages),
+                      flush=True)
             quality = safe_marktplaats_price_quality(status)
             if quality is not None:
                 print("marktplaats: detailprijzen bevestigd_vast=" +
@@ -482,6 +486,8 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                       ", ongeldige_prijs=" + str(stats["price_ineligible"]) +
                       ", eerder_doorgestuurd=" +
                       str(stats["previously_delivered"]) +
+                      ", dubbele_bronregels=" + str(stats["duplicate"]) +
+                      ", uniek_na_filter=" + str(stats["unique_after_filter"]) +
                       ", na_filter=" + str(stats["selected"]) +
                       ", verkoper_onbekend=" +
                       str(stats["selected_unknown_seller"]) +
