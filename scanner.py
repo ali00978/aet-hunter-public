@@ -3434,9 +3434,11 @@ def main():
                 continue
             if not data.get('title') or (data.get('price') is None and not data.get('price_type')):
                 # A partial HTTP-200 response is not proof that the car vanished.
+                # It is also not a successful detail check: recording it as
+                # checked imposes a 6/48h revisit delay and drops a queued
+                # prospect. Keep the existing cooldown, retry when eligible.
                 detail_errors += 1
                 cooldown[link] = time.time() + 1800
-                last_checked[link] = datetime.now(timezone.utc).isoformat()
                 continue
             invalidated_urls.add(link)
             kind = data.get('price_type')
