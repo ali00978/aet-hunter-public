@@ -36,6 +36,48 @@ OTHER_QUERIES = ['toyota corolla', 'suzuki splash', 'renault scenic',
                  'bmw 1 serie', 'bmw 3 serie', 'audi a3', 'audi a4',
                  'mercedes-benz a klasse', 'mercedes-benz b klasse']
 QUERIES = PRIORITY_QUERIES + OTHER_QUERIES
+# Public category pages verified on Marktplaats, not private API endpoints.
+# Reserve a bounded subset of existing search slots for the owner's priority
+# brands when actual private fixed-price acquisition is poor.
+PRIVATE_BRAND_SEARCHES = {
+    'particulier opel': BASE + '/l/auto-s/opel/f/particulier/10898/',
+    'particulier volkswagen': BASE + '/l/auto-s/volkswagen/f/particulier/10898/',
+    'particulier renault': BASE + '/l/auto-s/renault/f/particulier/10898/',
+    'particulier peugeot': BASE + '/l/auto-s/peugeot/f/particulier/10898/',
+    'particulier toyota': BASE + '/l/auto-s/toyota/f/particulier/10898/',
+}
+
+
+def private_discovery_search_plan(queries, previous, protected=()):
+    """Replace up to five searches when real private detail yield is poor.
+
+    Preserve comparison targets, at least eight ordinary searches and all
+    existing public request/pacing/backoff limits. Never infer seller status
+    from the filtered URL: independently check each card and detail page.
+    """
+    queries = list(queries)
+    if not isinstance(previous, dict) or previous.get('scan_health') != 'ok':
+        return queries
+    if (previous.get('blocked_this_run') or previous.get('global_backoff_active')
+            or previous.get('search_errors') or previous.get('detail_errors')):
+        return queries
+    checked = previous.get('detail_pages_attempted')
+    private = previous.get('fixed_private_candidates')
+    if (type(checked) is not int or type(private) is not int
+            or not 30 <= checked <= MAX_TOTAL_REQUESTS
+            or not 0 <= private <= checked or private >= 20):
+        return queries
+    replaceable = [i for i in range(len(queries) - 1, -1, -1)
+                   if queries[i] not in protected and queries[i] not in PRIVATE_BRAND_SEARCHES]
+    count = min(len(PRIVATE_BRAND_SEARCHES), len(replaceable), max(0, len(queries) - 8))
+    for index, term in zip(reversed(replaceable[:count]), PRIVATE_BRAND_SEARCHES):
+        queries[index] = term
+    return queries
+
+
+def public_search_url(term):
+    return PRIVATE_BRAND_SEARCHES.get(term) or BASE + '/q/' + quote(term) + '/'
+
 
 def approved_listing_brand(url):
     """Use the Marktplaats vehicle category, not an ambiguous title keyword."""
@@ -2724,14 +2766,14 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
             continue
         best.append(url)
         used.add(key)
-    # Fixed prices retain priority over hints. Within either group, do not
-    # let stale/unknown-seller entries from the original queue take scarce
-    # purchase checks from never-opened cards with private-seller evidence.
+    # Prefer independently indicated private sellers over unknown sellers
+    # when allocating checks, even with an unverified affordable price hint.
+    # Within each seller group, confirmed fixed prices retain priority.
     checked_ids = {listing_id(url) for url in history}
     def purchase_rank(url):
         fact = facts[url]
-        return (detail_research_category(url, facts) != 'affordable_fixed',
-                seller_evidence(fact)['seller_type'] != 'particulier',
+        return (seller_evidence(fact)['seller_type'] != 'particulier',
+                detail_research_category(url, facts) != 'affordable_fixed',
                 listing_id(url) in checked_ids)
     best.sort(key=purchase_rank)
     budget = max(1, (limit * 4) // 5)
@@ -2902,6 +2944,8 @@ def main():
     comparison_targets = comparison_search_plan(prior_candidates, previous_status, run_now)
     reference_targets = comparison_reference_targets(prior_candidates, run_now)
     selected_queries = list(dict.fromkeys(list(comparison_targets) + selected_queries))[:SEARCHES_PER_RUN]
+    selected_queries = private_discovery_search_plan(
+        selected_queries, previous_status, protected=comparison_targets)
     previous_query_history = previous_status.get('comparison_search_history')
     if not isinstance(previous_query_history, dict):
         previous_query_history = {}
@@ -2952,7 +2996,7 @@ def main():
     for query_index, term in enumerate(selected_queries):
         if global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
             break
-        url = BASE + '/q/' + quote(term) + '/'
+        url = public_search_url(term)
         try:
             search_requests += 1
             html, final, status = fetch(url)
@@ -2962,7 +3006,7 @@ def main():
             second_page_ids = set()
             second_page_fetched = False
             # Follow a real pagination link to reach beyond sponsored first-page ads.
-            if query_index in selected_second_pages:
+            if query_index in selected_second_pages and term not in PRIVATE_BRAND_SEARCHES:
                 next_url = next((urljoin(BASE, h) for h in page.links
                                  if '/q/' in h and '/p/2/' in h
                                  and urlparse(urljoin(BASE, h)).hostname == 'www.marktplaats.nl'), None)
@@ -4015,7 +4059,10 @@ def main():
         'searches_per_run_ceiling': SEARCHES_PER_RUN, 'links_per_search_cap': PER_QUERY,
         'planned_priority_model_searches': primary_count,
         'planned_secondary_model_searches': secondary_count,
-        'search_pages_requested': search_requests, 'extra_search_pages': extra_search_pages,
+        'search_pages_requested': search_requests,
+        'private_brand_searches_completed': sum(
+            term in PRIVATE_BRAND_SEARCHES and metrics.get('http_status') == 200
+            for term, metrics in query_metrics.items()), 'extra_search_pages': extra_search_pages,
         'detail_pages_attempted': attempted_detail_requests,
         # A budget cap or seller filter is not a recent-history cooldown.
         'links_skipped_by_cooldown_or_recent_history': sum(

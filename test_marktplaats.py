@@ -199,6 +199,41 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertLess(scanner.ranked_search_card(fixed, ""),
                         scanner.ranked_search_card(bid, "Bieden vanaf € 500"))
 
+    def test_low_private_yield_reallocates_existing_public_search_slots(self):
+        queries = ["opel corsa", "toyota aygo"] + ["model " + str(i) for i in range(26)]
+        status = {"scan_health": "ok", "detail_pages_attempted": 73,
+                  "fixed_private_candidates": 10}
+        selected = scanner.private_discovery_search_plan(
+            queries, status, protected=["opel corsa", queries[-1]])
+        self.assertEqual(len(selected), len(queries))
+        self.assertEqual(selected[0], "opel corsa")
+        self.assertEqual(selected[-1], queries[-1])
+        self.assertEqual(set(selected) & set(scanner.PRIVATE_BRAND_SEARCHES),
+                         set(scanner.PRIVATE_BRAND_SEARCHES))
+        self.assertEqual(scanner.public_search_url("particulier opel"),
+            "https://www.marktplaats.nl/l/auto-s/opel/f/particulier/10898/")
+        self.assertEqual(scanner.public_search_url("opel corsa"),
+            "https://www.marktplaats.nl/q/opel%20corsa/")
+        for change in ({"fixed_private_candidates": 30}, {"scan_health": "partial_errors"},
+                       {"detail_errors": 1}, {"fixed_private_candidates": True},
+                       {"blocked_this_run": True}):
+            self.assertEqual(scanner.private_discovery_search_plan(
+                queries, {**status, **change}), queries)
+        self.assertEqual(scanner.private_discovery_search_plan(queries[:8], status), queries[:8])
+
+    def test_private_price_hint_can_win_detail_slot_over_unknown_seller(self):
+        unknown = URL.replace("m123", "m85201")
+        private = URL.replace("m123", "m85202")
+        facts = {
+            unknown: {"price_type": "FIXED", "price": 1100},
+            private: {"seller_type": "particulier", "price_type": "FIXED",
+                      "price": None, "search_card_price_hint_eur": 1300},
+        }
+        chosen, added = scanner.prioritize_undelivered_purchase_details(
+            [unknown], [[unknown, private]], {}, {}, 1000, facts, set(), 1)
+        self.assertEqual(chosen, [private])
+        self.assertEqual(added, 1)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
