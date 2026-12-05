@@ -176,6 +176,29 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(len(chosen), 200)
         self.assertTrue(set(fresh).issubset({r["url"] for r in chosen}))
 
+    def test_per_query_cutoff_keeps_new_cars_ahead_of_delivered_stock(self):
+        old = {"title": "Opel Corsa 2014", "year": 2014, "mileage_km": 120000,
+               "price_type": "FIXED", "price": 1100, "seller_type": "particulier"}
+        fresh = {**old, "title": "Opel Corsa 2009", "year": 2009,
+                 "mileage_km": 180000, "price": 950}
+        rows = [(old, True, True)] * 70 + [(fresh, False, False)]
+        ranked = sorted(rows, key=lambda x: scanner.ranked_search_card(
+            x[0], "", already_checked=x[1], already_delivered=x[2]))
+        self.assertIs(ranked[0][0], fresh)
+        self.assertLess(scanner.ranked_search_card(fresh, ""),
+                        scanner.ranked_search_card(old, "", already_checked=True))
+        self.assertLess(scanner.ranked_search_card(fresh, ""),
+                        scanner.ranked_search_card(old, "", already_delivered=True))
+
+    def test_outside_region_and_untyped_bids_do_not_win_page_purchase_slots(self):
+        fixed = {"price_type": "FIXED", "price": 1400, "seller_type": "particulier"}
+        far = {**fixed, "location": "Maastricht (LB)"}
+        bid = {"seller_type": "particulier"}
+        self.assertLess(scanner.ranked_search_card(fixed, ""),
+                        scanner.ranked_search_card(far, "", market_gap_rank=-5))
+        self.assertLess(scanner.ranked_search_card(fixed, ""),
+                        scanner.ranked_search_card(bid, "Bieden vanaf € 500"))
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
@@ -350,6 +373,27 @@ class PublicSearchPriceRegressions(unittest.TestCase):
                     scanner.main()
                 return (json.loads(Path('marktplaats_status.json').read_text()),
                         json.loads(Path('marktplaats_handmatig_controleren.json').read_text()))
+            finally:
+                os.chdir(previous)
+
+    def test_partial_detail_response_keeps_candidate_in_retry_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            try:
+                os.chdir(tmp)
+                search = '<article><a href="'+URL+'">Opel Corsa € 1.250</a></article>'
+                def fetch(url):
+                    return (search if '/q/' in url else '<html>Incomplete</html>'), url, 200
+                with patch.object(scanner, 'fetch', side_effect=fetch), \
+                        patch.object(scanner.time, 'sleep'), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    scanner.main()
+                checked = json.loads(Path('marktplaats_last_checked.json').read_text())
+                pending = json.loads(Path('marktplaats_wachtrij.json').read_text())
+                cooldown = json.loads(Path('marktplaats_cooldown.json').read_text())
+                self.assertNotIn(URL, checked)
+                self.assertIn(URL, cooldown)
+                self.assertTrue(any(r['url'] == URL for r in pending))
             finally:
                 os.chdir(previous)
 
