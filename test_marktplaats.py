@@ -376,6 +376,27 @@ class PublicSearchPriceRegressions(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_partial_detail_response_keeps_candidate_in_retry_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            try:
+                os.chdir(tmp)
+                search = '<article><a href="'+URL+'">Opel Corsa € 1.250</a></article>'
+                def fetch(url):
+                    return (search if '/q/' in url else '<html>Incomplete</html>'), url, 200
+                with patch.object(scanner, 'fetch', side_effect=fetch), \
+                        patch.object(scanner.time, 'sleep'), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    scanner.main()
+                checked = json.loads(Path('marktplaats_last_checked.json').read_text())
+                pending = json.loads(Path('marktplaats_wachtrij.json').read_text())
+                cooldown = json.loads(Path('marktplaats_cooldown.json').read_text())
+                self.assertNotIn(URL, checked)
+                self.assertIn(URL, cooldown)
+                self.assertTrue(any(r['url'] == URL for r in pending))
+            finally:
+                os.chdir(previous)
+
     def test_ambiguous_card_uses_clean_anchor_only_for_fixed_asking_prices(self):
         for kind in ('FIXED', 'MIN_BID'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
