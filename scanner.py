@@ -1915,6 +1915,32 @@ def extract_vehicle_year(raw_year, title):
 def year_hint_new(title):
     return bool(re.search(r'\b20(1[8-9]|2[0-6])\b', title))
 
+def retain_latest_detail_checks(history, limit=4000):
+    """Retain the newest actual checks, not the newest inserted dictionary keys.
+
+    Updating a previously checked URL does not move its insertion position.
+    Losing such an entry at the cap wastes future detail requests and can
+    make a previously checked advertisement look like a discovery.
+    """
+    latest = {}
+    for url, raw in history.items():
+        if not approved_listing_brand(url):
+            continue
+        try:
+            checked = datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
+            if checked.tzinfo is None:
+                continue
+            checked = checked.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        key = listing_id(url)
+        previous = latest.get(key)
+        if previous is None or checked > previous[0]:
+            latest[key] = (checked, url)
+    rows = sorted(latest.values(), key=lambda item: (item[0], item[1]))
+    return {url: stamp.isoformat() for stamp, url in rows[-limit:]} if limit > 0 else {}
+
+
 def choose_detail_links(found, history, cooldown, now_ts, limit=MAX_PER_RUN,
                         cached_urls=None):
     """Prefer unseen ads; reuse cached market observations rather than re-fetching.
@@ -2995,7 +3021,14 @@ def main():
         and not isinstance(t, bool) and finite_numeric_state(t)
         and 0 <= run_now.timestamp() - t < 7 * 86400
     }
-    selected_second_pages = select_second_page_queries(selected_queries, metric_history)
+    # Private category pagination has not been validated; never assign its
+    # indices scarce page-two slots that the scan loop cannot actually use.
+    # Retain exactly the existing overall page-two allowance.
+    ordinary_indices = [i for i, term in enumerate(selected_queries)
+                        if term not in PRIVATE_BRAND_SEARCHES]
+    selected_second_pages = {ordinary_indices[i] for i in select_second_page_queries(
+        [selected_queries[i] for i in ordinary_indices], metric_history,
+        page_limit=(len(selected_queries) + 2) // 3)}
 
     search_cards_skipped_over_budget = 0
     search_cards_with_visible_price = 0
@@ -3650,7 +3683,7 @@ def main():
     write_json_state(PENDING, remaining)
     write_json_state(COOLDOWN, cooldown)
     write_json_state(HISTORY, dict(list(history.items())[-4000:]))
-    write_json_state(LAST_CHECKED, dict(list(last_checked.items())[-4000:]))
+    write_json_state(LAST_CHECKED, retain_latest_detail_checks(last_checked))
     try:
         old = json.loads(ARCHIVE.read_text(encoding='utf-8'))
     except (OSError, ValueError):
