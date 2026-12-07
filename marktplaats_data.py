@@ -94,9 +94,15 @@ def price_from_cents(cents):
 
 def seller_evidence(item):
     name = str(item.get('seller_name') or '').strip()
-    explicit = str(item.get('seller_platform_type') or item.get('seller_type') or '').lower()
+    # Read independent seller signals instead of letting a nonempty "unknown"
+    # platform field hide the explicit advertiser attribute or business flag.
+    business = ('trader', 'business', 'dealer', 'professional', 'company',
+                'zakelijk', 'handelaar', 'bedrijf')
+    private = ('consumer', 'private', 'individual', 'particulier')
+    explicit = {str(item.get(key) or '').strip().lower()
+                for key in ('seller_platform_type', 'seller_type', 'seller_advertiser_type')}
     reasons = []
-    if explicit in ('trader', 'business', 'dealer', 'professional', 'company', 'zakelijk', 'handelaar'):
+    if explicit.intersection(business):
         reasons.append('Zakelijke verkoper volgens advertentiegegevens')
     if BUSINESS_NAME.search(name):
         reasons.append('Bedrijfsnaam: ' + name)
@@ -107,7 +113,7 @@ def seller_evidence(item):
         reasons.append('Zakelijke verkooptekst')
     if re.search(r'(?i)(?:door|via|uit)\s+inruil\s+verkregen|inruilauto\s+voor\s+(?:de\s+)?handel', description):
         reasons.append('Inruilvoorraad volgens verkooptekst')
-    kind = 'handelaar' if reasons else 'particulier' if explicit in ('consumer', 'private', 'individual', 'particulier') else 'onbekend'
+    kind = 'handelaar' if reasons else 'particulier' if explicit.intersection(private) else 'onbekend'
     return {'seller_type': kind, 'seller_classification_reasons': reasons or ['Particulier volgens advertentiegegevens' if kind == 'particulier' else 'Verkoperstype niet vastgesteld'],
             'seller_type_verified': False, 'seller_type_source': 'platform_en_verkopersnaam'}
 
@@ -191,6 +197,9 @@ def search_page_records(scripts):
             euros = price_from_cents(cents)
             record = {'url': url, 'title': row.get('title'), 'seller_name': seller.get('sellerName'),
                       'seller_platform_type': seller.get('sellerType'),
+                      'seller_advertiser_type': attrs.get('advertiser'),
+                      'location': (row['location'].get('cityName')
+                                   if isinstance(row.get('location'), dict) else None),
                       'price_type': info.get('priceType'),
                       'reserved': row.get('reserved') is True or row.get('isReserved') is True,
                       'price': euros if info.get('priceType') == 'FIXED' else None,
