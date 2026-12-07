@@ -274,6 +274,32 @@ class MarktplaatsTests(unittest.TestCase):
             refs, [private], {}, {}, 1000, facts, set(), 10, purchase_share=100)
         self.assertEqual(invalid, normal)
 
+    def test_live_exclusions_cannot_reenter_through_pending_queue(self):
+        old = URL.replace("m123", "m88001")
+        reserved = URL.replace("m123", "m88002")
+        fresh = URL.replace("m123", "m88003")
+        renamed = old + "-nieuw"
+        pending = {u: {"facts": {"price_type": "FIXED", "price": 1000}}
+                   for u in (old, reserved, fresh)}
+        live = {renamed: {"price_type": "FIXED", "price": 1200},
+                reserved: {"reserved": True}}
+        result = scanner.prune_stale_pending(pending, live, {renamed})
+        self.assertEqual(set(result), {fresh})
+        self.assertEqual(set(scanner.prune_stale_pending(
+            pending, {}, {})), set(pending))
+
+    def test_pending_queue_retains_unsent_private_cars_before_delivered_stock(self):
+        now = datetime.now(timezone.utc)
+        old = [URL.replace("m123", f"m{n}") for n in range(88100, 88120)]
+        fresh = [URL.replace("m123", f"m{n}") for n in range(88200, 88203)]
+        facts = {u: {"price_type": "FIXED", "price": 1000 if u in old else 2200,
+                     "seller_type": "particulier"} for u in old + fresh}
+        scores = {u: (-4, facts[u]["price"]) for u in facts}
+        result = scanner.prepare_pending_rows(old + fresh, {}, facts, scores,
+            {}, set(), {scanner.listing_id(u) for u in facts}, now, limit=3,
+            delivered_ids={"marktplaats:" + scanner.listing_id(u) for u in old})
+        self.assertEqual({r["url"] for r in result}, set(fresh))
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
