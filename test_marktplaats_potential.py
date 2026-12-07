@@ -322,15 +322,20 @@ class PotentialCandidateTests(unittest.TestCase):
             self.assertGreater(candidate['potential_net_margin_eur'],
                                candidate['potential_target_margin_eur'])
 
-    def test_more_profit_required_on_a_2500_euro_purchase(self):
+    def test_owner_profit_target_applies_even_on_a_2500_euro_purchase(self):
         compar={'status':'indicatieve_vraagprijzen','sample_size':5,
                 'median_asking_price_eur':4300,'high_price_dispersion':False}
         car=self.car(9003,price=2500,market_comparison=compar,
                      estimated_costs_allowance_eur=450)
-        result=select_potential_candidates([car],[],now=self.now)[0]
-        self.assertEqual(result['potential_target_margin_eur'],750)
+        from unittest.mock import patch
+        with patch.dict('os.environ', {'MARKTPLAATS_MIN_PROFIT_EUR':'500'}):
+            result=select_potential_candidates([car],[],now=self.now)[0]
+        self.assertEqual(result['potential_target_margin_eur'],500)
         self.assertEqual(result['potential_net_margin_eur'],705)
-        self.assertEqual(result['potential_trade_tier'],'marge_onvoldoende')
+        self.assertEqual(result['potential_trade_tier'],'nadere_controle')
+        with patch.dict('os.environ', {'MARKTPLAATS_MIN_PROFIT_EUR':'750'}):
+            stricter=select_potential_candidates([car],[],now=self.now)[0]
+        self.assertEqual(stricter['potential_trade_tier'],'marge_onvoldoende')
 
     def test_missing_or_bad_comparisons_never_fake_profit(self):
         cases=[
