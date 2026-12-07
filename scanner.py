@@ -2713,8 +2713,9 @@ def archive_research_links(records, last_checked, cooldown, now_ts, limit=18, se
 
 def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
                                              now_ts, facts, delivered_ids, limit,
-                                             cached_urls=None, priorities=None):
-    """Allocate up to 80% of existing detail slots to unsent affordable cars.
+                                             cached_urls=None, priorities=None,
+                                             purchase_share=80):
+    """Allocate most existing detail slots to unsent affordable cars.
 
     Purely local queue reordering/refilling: the discovery and HTTP request
     ceilings, five-second pacing and 403/429 protection are unchanged. Keep
@@ -2776,7 +2777,10 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
                 detail_research_category(url, facts) != 'affordable_fixed',
                 listing_id(url) in checked_ids)
     best.sort(key=purchase_rank)
-    budget = max(1, (limit * 4) // 5)
+    # During poor private yield, reallocate existing slots only. Keep at
+    # least a tenth of the budget for reference/recheck research.
+    share = purchase_share if type(purchase_share) is int and 80 <= purchase_share <= 90 else 80
+    budget = max(1, (limit * share) // 100)
     promoted = best[:budget]
     used = {listing_id(url) for url in promoted}
     remainder = []
@@ -3226,6 +3230,8 @@ def main():
                             'seller_type': fact.get('seller_type') or 'onbekend',
                             'seller_name': fact.get('seller_name'),
                             'seller_platform_type': fact.get('seller_platform_type'),
+                            'seller_advertiser_type': fact.get('seller_advertiser_type'),
+                            'location': fact.get('location'),
                             'price_type': fact.get('price_type') or 'UNKNOWN',
                             'image_urls': fact.get('image_urls') or [],
                             'source': 'marktplaats_search_card', 'verified': False,
@@ -3407,10 +3413,22 @@ def main():
     for url in detail_links[before_post_mix_refill:]:
         kind = detail_research_category(url, search_facts)
         detail_selection_mix[kind] = detail_selection_mix.get(kind, 0) + 1
+    # A poor private yield despite successful detail requests is a reason
+    # to devote more of the SAME budget to purchase checks, not raise quotas.
+    old_attempts = previous_status.get('detail_pages_attempted')
+    old_private = previous_status.get('fixed_private_candidates')
+    purchase_share = (90 if previous_status.get('scan_health') == 'ok'
+                      and type(old_attempts) is int and type(old_private) is int
+                      and 30 <= old_attempts <= MAX_TOTAL_REQUESTS
+                      and 0 <= old_private <= old_attempts
+                      and old_private * 3 < old_attempts
+                      and not previous_status.get('blocked_this_run')
+                      and not previous_status.get('global_backoff_active')
+                      else 80)
     detail_links, new_delivery_refills = prioritize_undelivered_purchase_details(
         detail_links, search_groups, last_checked, cooldown, time.time(),
         search_facts, delivered_to_pro, detail_budget, cached_urls=cached_urls,
-        priorities=card_priorities)
+        priorities=card_priorities, purchase_share=purchase_share)
     # Report the actual final plan, not the pre-prioritization mix.
     for category in ('affordable_fixed', 'unverified_price_hint', 'bid_or_request',
                      'reference', 'unknown', 'clear_risk'):
@@ -3418,6 +3436,7 @@ def main():
     for url in detail_links:
         detail_selection_mix[detail_research_category(url, search_facts)] += 1
     detail_selection_mix['new_delivery_refills'] = new_delivery_refills
+    detail_selection_mix['purchase_share_target_pct'] = purchase_share
     detail_selection_mix['total_selected'] = len(detail_links)
     detail_selection_mix['post_mix_slots_refilled'] = post_mix_slots_refilled
     eligible_detail_links = len(detail_links)
