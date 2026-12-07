@@ -234,6 +234,46 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertEqual(chosen, [private])
         self.assertEqual(added, 1)
 
+    def test_search_advertiser_attribute_and_location_survive_seller_detection(self):
+        from marktplaats_data import search_page_records, seller_evidence
+        row = {"vipUrl": URL, "sellerInformation": {"sellerType": "UNKNOWN"},
+               "attributes": [{"key": "advertiser", "value": "Particulier"}],
+               "location": {"cityName": "Almere"},
+               "priceInfo": {"priceType": "FIXED", "priceCents": 120000}}
+        def extract(r):
+            payload = {"props": {"pageProps": {"searchRequestAndResponse": {"listings": [r]}}}}
+            return search_page_records([json.dumps(payload)])[URL]
+        record = extract(row)
+        self.assertEqual(record["seller_type"], "particulier")
+        self.assertEqual(record["location"], "Almere")
+        self.assertEqual(seller_evidence(record)["seller_type"], "particulier")
+        self.assertEqual(extract({**row, "sellerInformation": {"sellerType": "TRADER"}})["seller_type"],
+                         "handelaar")
+        self.assertEqual(seller_evidence({"seller_platform_type": "UNKNOWN",
+                         "seller_type": "business"})["seller_type"], "handelaar")
+        self.assertEqual(seller_evidence({"seller_platform_type": "CONSUMER",
+                         "seller_type": "business"})["seller_type"], "handelaar")
+        self.assertEqual(seller_evidence({"seller_platform_type": "UNKNOWN"})["seller_type"],
+                         "onbekend")
+
+    def test_low_yield_can_reallocate_without_increasing_detail_limit(self):
+        private = [URL.replace("m123", f"m{n}") for n in range(87000, 87010)]
+        refs = [URL.replace("m123", f"m{n}") for n in range(87100, 87110)]
+        facts = {u: {"price_type": "FIXED", "price": 1200,
+                     "seller_type": "particulier"} for u in private}
+        facts.update({u: {"price_type": "FIXED", "price": 6000,
+                          "seller_type": "handelaar"} for u in refs})
+        normal, _ = scanner.prioritize_undelivered_purchase_details(
+            refs, [private], {}, {}, 1000, facts, set(), 10)
+        recovery, _ = scanner.prioritize_undelivered_purchase_details(
+            refs, [private], {}, {}, 1000, facts, set(), 10, purchase_share=90)
+        self.assertEqual(len(recovery), 10)
+        self.assertEqual(len(set(recovery) & set(private)), 9)
+        self.assertEqual(len(set(normal) & set(private)), 8)
+        invalid, _ = scanner.prioritize_undelivered_purchase_details(
+            refs, [private], {}, {}, 1000, facts, set(), 10, purchase_share=100)
+        self.assertEqual(invalid, normal)
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
