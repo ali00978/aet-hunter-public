@@ -1692,6 +1692,7 @@ def extract_fields(page, listing_url=None):
             for attribute in values if isinstance(values, list) else []:
                 if isinstance(attribute, dict) and isinstance(attribute.get('key'), str):
                     attrs[attribute['key']] = attribute.get('value')
+        result['seller_advertiser_type'] = attrs.get('advertiser')
         result['fuel_type'] = attrs.get('fuel') or result['fuel_type']
         result['transmission'] = attrs.get('transmission') or result['transmission']
         result['body_type'] = attrs.get('vehicleType') or result['body_type']
@@ -2790,7 +2791,7 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
             remainder.append(url)
             used.add(key)
     result = (promoted + remainder)[:limit]
-    # The 80% target reserves room for existing comparison/research slots;
+    # The purchase share target reserves room for existing comparison/research slots;
     # it is not a reason to leave real request capacity empty. Only fill
     # otherwise unused slots with already eligible, undelivered buy cards.
     used = {listing_id(url) for url in result}
