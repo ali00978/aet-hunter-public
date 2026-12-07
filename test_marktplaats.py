@@ -300,6 +300,25 @@ class MarktplaatsTests(unittest.TestCase):
             delivered_ids={"marktplaats:" + scanner.listing_id(u) for u in old})
         self.assertEqual({r["url"] for r in result}, set(fresh))
 
+    def test_recent_recheck_survives_history_cap_and_changed_slug(self):
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        checked = URL.replace("m123", "m98901")
+        renamed = checked + "-nieuw"
+        old1 = URL.replace("m123", "m98902")
+        old2 = URL.replace("m123", "m98903")
+        history = {checked: now.isoformat(),
+                   old1: (now - timedelta(days=5)).isoformat(),
+                   old2: (now - timedelta(days=3)).isoformat(),
+                   renamed: (now - timedelta(days=2)).isoformat()}
+        saved = scanner.retain_latest_detail_checks(history, limit=2)
+        self.assertIn(checked, saved)
+        self.assertNotIn(renamed, saved)
+        self.assertIn(old2, saved)
+        self.assertNotIn(old1, saved)
+        self.assertEqual(scanner.choose_detail_links(
+            [renamed], saved, {}, now.timestamp(), limit=1), [])
+
     def test_state_json_is_compact_and_preserves_comparables(self):
         # Production retains large private archives behind a 4 MB file cap.
         # Whitespace must not consume that cap or discard comparison records.
