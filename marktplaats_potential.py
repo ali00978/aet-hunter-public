@@ -50,8 +50,10 @@ def _profit_evidence(row, comparison, price):
     stored_costs = row.get('estimated_costs_allowance_eur')
     if _amount(stored_costs):
         derived_costs = max(derived_costs, stored_costs)
-    # At higher purchase prices A.E.T CARS needs more risk/reward than EUR 500.
-    target = max(minimum_profit(), round(price * .30))
+    # Use the same owner-configured net profit target as the scanner.
+    # An additional percentage floor was never part of the purchase budget.
+    # Conservative resale haircut and all estimated costs remain unchanged.
+    target = minimum_profit()
     margin = round(conservative_resale - price - derived_costs)
     # Research offers may never exceed the owner's EUR 3000 purchase budget.
     buy_limit = min(3000, max(0, round(conservative_resale - derived_costs - target)))

@@ -491,8 +491,27 @@ def merge_pending_search_state(pending, search_facts, priorities):
             search_facts[url] = fact
 
 
+def prune_stale_pending(pending, live_facts, accepted_urls):
+    """Do not requeue old purchase hints contradicted by a live search card.
+
+    Current accepted links remain in the normal search groups for bounded
+    reference research. An old slug or an excluded live record cannot
+    re-enter via the separate persisted queue.
+    """
+    accepted_by_id = {listing_id(url): url for url in accepted_urls}
+    live_ids = {listing_id(url) for url in live_facts if approved_listing_brand(url)}
+    rows = []
+    for url, row in pending.items():
+        key = listing_id(url)
+        if key in live_ids and accepted_by_id.get(key) != url:
+            continue
+        rows.append((url, row))
+    return dict(rows)
+
+
 def prepare_pending_rows(found, pending, facts, priorities, last_checked,
-                         invalidated_urls, live_seen_ids, now, limit=1000):
+                         invalidated_urls, live_seen_ids, now, limit=1000,
+                         delivered_ids=None):
     """Keep an accurate bounded queue, refreshing timestamps only on live discovery.
 
     Use listing IDs when checking revisit history: updated slugs must not
@@ -564,7 +583,23 @@ def prepare_pending_rows(found, pending, facts, priorities, last_checked,
         except (TypeError, ValueError, OverflowError, OSError):
             return float('inf')
 
-    result.sort(key=lambda row: (row['priority'], first_seen_rank(row), row['url']))
+    if delivered_ids is None:
+        result.sort(key=lambda row: (row['priority'], first_seen_rank(row), row['url']))
+    else:
+        acknowledged = set(delivered_ids)
+        def queue_rank(row):
+            url = row['url']
+            fact = row['facts']
+            purchase = detail_research_category(url, {url: fact}) in (
+                'affordable_fixed', 'unverified_price_hint')
+            fresh_purchase = (purchase and
+                              'marktplaats:' + listing_id(url) not in acknowledged
+                              and not unsafe_for_purchase_shortlist(fact))
+            return (not fresh_purchase,
+                    seller_evidence(fact)['seller_type'] != 'particulier' if fresh_purchase else False,
+                    first_seen_rank(row) if fresh_purchase else 0,
+                    row['priority'], first_seen_rank(row), url)
+        result.sort(key=queue_rank)
     return result[:limit]
 
 
@@ -3311,6 +3346,9 @@ def main():
     # Never let stale pending data replace fresh price-type, seller or ranking.
     # Use every real search-page observation for invalidation, including
     # reserved/overbudget ads omitted from the buy-candidate shortlist.
+    pending_before_live_prune = len(pending)
+    pending = prune_stale_pending(pending, live_search_facts, card_priorities)
+    pending_superseded = pending_before_live_prune - len(pending)
     merge_pending_search_state(pending, search_facts, card_priorities)
     pending_by_brand = {}
     for url in pending:
@@ -3595,7 +3633,7 @@ def main():
         cooldown.pop(GLOBAL_BACKOFF_KEY, None)
     remaining = prepare_pending_rows(
         found, pending, search_facts, card_priorities, last_checked,
-        invalidated_urls, seen, run_now)
+        invalidated_urls, seen, run_now, delivered_ids=delivered_to_pro)
     pending_queue_eligibility = detail_eligibility_breakdown(
         [row['url'] for row in remaining], last_checked, cooldown, time.time(),
         cached_urls=cached_urls)
@@ -4020,6 +4058,7 @@ def main():
         'eligible_detail_links': eligible_detail_links,
         'detail_queue_eligibility': detail_queue_eligibility,
         'detail_supply_at_selection': detail_supply_at_selection,
+        'pending_superseded_by_live_search': pending_superseded,
         'detail_selection_mix': detail_selection_mix,
         'detail_slots_refilled': detail_slots_refilled,
         'detail_post_mix_slots_refilled': post_mix_slots_refilled,
