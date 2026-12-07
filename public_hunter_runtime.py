@@ -388,6 +388,19 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             if type(private_pages) is int and 0 <= private_pages <= 5:
                 print("marktplaats: particuliere_merkzoekpagina's=" + str(private_pages),
                       flush=True)
+            supply = status.get("detail_supply_at_selection")
+            names = ("affordable_fixed_non_dealer", "affordable_unverified_search_hint",
+                     "affordable_bid_or_request", "dealer_or_expensive_reference",
+                     "clear_nonrunning_risk", "unknown_or_other")
+            if (isinstance(supply, dict)
+                    and all(type(supply.get(k)) is int and 0 <= supply[k] <= 20000 for k in names)
+                    and sum(supply[k] for k in names) == supply.get("total_request_eligible")):
+                print("marktplaats: beschikbare_detailwachtrij " +
+                      ", ".join(k + "=" + str(supply[k]) for k in names), flush=True)
+            superseded = status.get("pending_superseded_by_live_search")
+            if type(superseded) is int and 0 <= superseded <= 1000:
+                print("marktplaats: verouderde_wachtrijregels_verwijderd=" + str(superseded),
+                      flush=True)
             quality = safe_marktplaats_price_quality(status)
             if quality is not None:
                 print("marktplaats: detailprijzen bevestigd_vast=" +
