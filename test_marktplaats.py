@@ -221,6 +221,24 @@ class MarktplaatsTests(unittest.TestCase):
                 queries, {**status, **change}), queries)
         self.assertEqual(scanner.private_discovery_search_plan(queries[:8], status), queries[:8])
 
+    def test_low_receiver_count_rotates_targeted_private_year_searches(self):
+        queries = ["model " + str(i) for i in range(28)]
+        previous = {"scan_health": "ok", "detail_pages_attempted": 74,
+                    "fixed_private_candidates": 52, "new_deliveries_acknowledged": 10}
+        def planned(slot, status):
+            return scanner.private_discovery_search_plan(
+                queries, status, protected=[queries[-1]], scan_slot=slot)
+        first = planned(0, previous)
+        targets = set(first) & scanner.PRIVATE_YEAR_SEARCHES.keys()
+        self.assertEqual(len(targets), 10)
+        self.assertEqual(len(set(first)), len(queries))
+        self.assertEqual(first[-1], queries[-1])
+        self.assertTrue(targets.isdisjoint(planned(1, previous)))
+        self.assertEqual(scanner.public_search_url("particulier opel 2008"),
+            "https://www.marktplaats.nl/l/auto-s/opel/f/particulier/10898/q/2008/")
+        for changes in ({"new_deliveries_acknowledged": 50}, {"blocked_this_run": True}):
+            self.assertEqual(planned(0, {**previous, **changes}), queries)
+
     def test_discovery_does_not_stop_at_twenty_private_ads(self):
         queries = ["opel corsa", "toyota aygo"] + ["model " + str(i) for i in range(26)]
         status = {"scan_health": "ok", "detail_pages_attempted": 81,
@@ -274,6 +292,14 @@ class MarktplaatsTests(unittest.TestCase):
         def extract(r):
             payload = {"props": {"pageProps": {"searchRequestAndResponse": {"listings": [r]}}}}
             return search_page_records([json.dumps(payload)])[URL]
+        only_extended = {**row, "attributes": [], "extendedAttributes": row["attributes"]}
+        self.assertEqual(extract(only_extended)["seller_type"], "particulier")
+        dealer = [{"key": "advertiser", "value": "Bedrijf"}]
+        for conflict in ({**only_extended, "attributes": dealer},
+                         {**row, "extendedAttributes": dealer}):
+            self.assertEqual(extract(conflict)["seller_type"], "handelaar")
+        self.assertEqual(extract({**only_extended, "extendedAttributes": False})["seller_type"],
+                         "onbekend")
         record = extract(row)
         self.assertEqual(record["seller_type"], "particulier")
         self.assertEqual(record["location"], "Almere")

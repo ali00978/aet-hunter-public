@@ -388,6 +388,10 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             if type(private_pages) is int and 0 <= private_pages <= 5:
                 print("marktplaats: particuliere_merkzoekpagina's=" + str(private_pages),
                       flush=True)
+            year_pages = status.get("private_year_searches_completed")
+            if type(year_pages) is int and 0 <= year_pages <= 10:
+                print("marktplaats: particuliere_bouwjaarzoekpaginas=" + str(year_pages),
+                      flush=True)
             supply = status.get("detail_supply_at_selection")
             names = ("affordable_fixed_non_dealer", "affordable_unverified_search_hint",
                      "affordable_bid_or_request", "dealer_or_expensive_reference",
@@ -589,6 +593,10 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                         {car["id"]: signatures[car["id"]] for car in chunk},
                         persist)
             total_sent += len(chunk)
+        if platform == "marktplaats":
+            status["new_deliveries_acknowledged"] = total_sent
+            scanner.write_json_state(status_path, status)
+            persist()
         print(platform + ": synced; nieuwe_kandidaten=" + str(total_sent) +
               ", batches=" + str(len(chunks)), flush=True)
         return "synced"
