@@ -40,6 +40,7 @@ STATE_FILES = frozenset((
     "marktplaats_last_checked.json",
     "marktplaats_cooldown.json",
     "marktplaats_status.json",
+    "marktplaats_schedule.json",
     "hunter_feed.json",
     "hunter_pro_export.json",
     "hunter_pro_combined.json",
@@ -233,6 +234,26 @@ def encrypted_checkpoint(root, destination, token):
     os.replace(staged, dest)
 
 
+def claim_marktplaats_window(root, now, scheduled):
+    """Serialize primary and catch-up triggers using the shared encrypted state."""
+    started = int(now.timestamp())
+    # Primary starts at minute 17 of each even UTC hour. Late triggers service
+    # the current window; never replay a backlog of missed windows.
+    window = (started - 17 * 60) // 7200
+    marker = root / "marktplaats_schedule.json"
+    if marker.is_file():
+        saved = json.loads(marker.read_text(encoding="utf-8"))
+        last = saved["started_at"]
+        if type(last) is not int or last < 0 or last > started:
+            raise ValueError("Invalid Marktplaats schedule checkpoint")
+        # A late start close to a boundary must not be followed by an
+        # immediate second scan. The next catch-up trigger can service it.
+        if scheduled and ((last - 17 * 60) // 7200 == window or started - last < 3600):
+            return False
+    marker.write_text(json.dumps({"started_at": started}), encoding="utf-8")
+    return True
+
+
 def execute(env=None, platform_runner=None):
     env = dict(env if env is not None else os.environ)
     platform = authorize(env)
@@ -257,6 +278,16 @@ def execute(env=None, platform_runner=None):
             raise RuntimeError(
                 "Encrypted state missing. Scheduled scans stopped; owner must inspect "
                 "cache retention and explicitly bootstrap before resuming")
+        if platform == "marktplaats":
+            scheduled = env.get("GITHUB_EVENT_NAME") == "schedule"
+            if not claim_marktplaats_window(root, datetime.now(timezone.utc), scheduled):
+                output = env.get("GITHUB_OUTPUT")
+                if output:
+                    with Path(output).open("a", encoding="utf-8") as handle:
+                        handle.write("duplicate_window=true\n")
+                print("marktplaats: geplande dubbele start overgeslagen")
+                return True
+            encrypted_checkpoint(root, cache, token)
         runtime_env = dict(env)
         runtime_env["AET_HUNTER_STATE_DIR"] = str(root)
         runtime_env["AET_MODAL_LIVE_ENABLED"] = "I_ACCEPT_LIVE_SCANS"

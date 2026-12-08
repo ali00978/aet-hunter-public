@@ -1,5 +1,6 @@
 """Synthetic, offline tests of the self-contained public GitHub scanner."""
 from __future__ import annotations
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import tempfile
@@ -138,6 +139,31 @@ class GithubStandaloneTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gh.seal({"schema": "aet.hunter.state.v1",
                      "files": {"../../unsafe.json": {}}}, TOKEN)
+
+    def test_primary_catchup_and_late_triggers_share_one_window(self):
+        at = datetime(2026, 12, 8, 8, 17, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            self.assertTrue(gh.claim_marktplaats_window(root, at, True))
+            self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=50), True))
+            # The next primary is missing. Its fallback takes the window.
+            self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=170), True))
+            self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=180), True))
+            self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=240), True))
+            self.assertIn("marktplaats_schedule.json", gh.collect_state(root)["files"])
+
+    def test_scheduled_duplicate_never_calls_scanner_or_receiver(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "state.enc"
+            env = {**ENV, "AET_STATE_BOOTSTRAP": "true", "AET_ENCRYPTED_STATE_PATH": str(path)}
+            self.assertTrue(gh.execute(env=env, platform_runner=lambda *a, **k: "synced"))
+            old = path.read_bytes()
+            output = Path(scratch) / "output"
+            self.assertTrue(gh.execute(env={**env, "GITHUB_EVENT_NAME": "schedule",
+                                            "GITHUB_OUTPUT": str(output)},
+                                       platform_runner=lambda *a, **k: self.fail("duplicate scan")))
+            self.assertEqual(path.read_bytes(), old)
+            self.assertEqual(output.read_text(), "duplicate_window=true\n")
 
     def test_schedule_refuses_to_run_without_persistent_state(self):
         with tempfile.TemporaryDirectory() as scratch:
