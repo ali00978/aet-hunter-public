@@ -239,6 +239,28 @@ class MarktplaatsTests(unittest.TestCase):
         for changes in ({"new_deliveries_acknowledged": 50}, {"blocked_this_run": True}):
             self.assertEqual(planned(0, {**previous, **changes}), queries)
 
+    def test_private_category_pagination_uses_the_rendered_control(self):
+        button = '<a class="hz-PaginationLink hz-Button" aria-label="Pagina 2">2</a>'
+        term = "particulier opel 2008"
+        self.assertEqual(scanner.second_search_page_url(term, scanner.parse(button)),
+                         scanner.public_search_url(term) + "p/2/")
+        for html in ('', '<a href="/q/andere-zoekterm/p/2/">Pagina 2</a>',
+                     button.replace('aria-label', 'aria-disabled="true" aria-label')):
+            self.assertIsNone(scanner.second_search_page_url(term, scanner.parse(html)))
+        self.assertIsNone(scanner.second_search_page_url("opel corsa", scanner.parse(button)))
+
+    def test_missing_extra_page_keeps_first_page_and_blocks_still_propagate(self):
+        url = scanner.public_search_url("particulier opel 2008") + "p/2/"
+        for code in (404, 410, 429):
+            with patch.object(scanner, "fetch", side_effect=HTTPError(url, code, "", {}, None)):
+                if code == 429:
+                    with self.assertRaises(HTTPError):
+                        scanner.fetch_optional_search_page(url, True)
+                else:
+                    self.assertIsNone(scanner.fetch_optional_search_page(url, True))
+        with patch.object(scanner, "fetch", return_value=("other page", scanner.BASE, 200)):
+            self.assertIsNone(scanner.fetch_optional_search_page(url, True))
+
     def test_discovery_does_not_stop_at_twenty_private_ads(self):
         queries = ["opel corsa", "toyota aygo"] + ["model " + str(i) for i in range(26)]
         status = {"scan_health": "ok", "detail_pages_attempted": 81,

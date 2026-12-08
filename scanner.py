@@ -99,6 +99,30 @@ def public_search_url(term):
     return PRIVATE_SEARCH_URLS.get(term) or BASE + '/q/' + quote(term) + '/'
 
 
+def second_search_page_url(term, page):
+    # Private category pages can render an actual 'Pagina 2' control without
+    # an href. Only build its verified public route for our own category URLs.
+    if term in PRIVATE_SEARCH_URLS:
+        return PRIVATE_SEARCH_URLS[term] + 'p/2/' if page.has_second_page_button else None
+    return next((urljoin(BASE, h) for h in page.links
+                 if '/q/' in h and '/p/2/' in h
+                 and urlparse(urljoin(BASE, h)).netloc == 'www.marktplaats.nl'), None)
+
+
+def fetch_optional_search_page(url, private_search):
+    try:
+        html, final, _ = fetch(url)
+    except HTTPError as exc:
+        # Page counts may shrink between requests. The first page is still
+        # usable, while a platform restriction must go through normal backoff.
+        if exc.code in (404, 410):
+            return None
+        raise
+    if private_search and final.rstrip('/') != url.rstrip('/'):
+        return None
+    return html
+
+
 def approved_listing_brand(url):
     """Use the Marktplaats vehicle category, not an ambiguous title keyword."""
     if not isinstance(url, str):
@@ -201,6 +225,7 @@ class PageParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.links = []
+        self.has_second_page_button = False
         self.link_texts = {}
         self.current_link = None
         self.link_parts = []
@@ -227,6 +252,9 @@ class PageParser(HTMLParser):
             if tag in ('br', 'p', 'div', 'li'):
                 block['parts'].append('\n')
         classes = str(a.get('class') or '').split()
+        if (tag == 'a' and 'hz-PaginationLink' in classes
+                and a.get('aria-label') == 'Pagina 2' and a.get('aria-disabled') != 'true'):
+            self.has_second_page_button = True
         kind = ('description' if 'Description-module-description' in classes else
                 'location' if 'SellerLocationSection-module-locationName' in classes else
                 'apk' if 'QualityMark-module-title' in classes else None)
@@ -3040,14 +3068,7 @@ def main():
         and not isinstance(t, bool) and finite_numeric_state(t)
         and 0 <= run_now.timestamp() - t < 7 * 86400
     }
-    # Private category pagination has not been validated; never assign its
-    # indices scarce page-two slots that the scan loop cannot actually use.
-    # Retain exactly the existing overall page-two allowance.
-    ordinary_indices = [i for i, term in enumerate(selected_queries)
-                        if term not in PRIVATE_SEARCH_URLS]
-    selected_second_pages = {ordinary_indices[i] for i in select_second_page_queries(
-        [selected_queries[i] for i in ordinary_indices], metric_history,
-        page_limit=(len(selected_queries) + 2) // 3)}
+    selected_second_pages = select_second_page_queries(selected_queries, metric_history)
 
     search_cards_skipped_over_budget = 0
     search_cards_with_visible_price = 0
@@ -3097,30 +3118,28 @@ def main():
             page = parse(html)
             second_page_ids = set()
             second_page_fetched = False
-            # Follow a real pagination link to reach beyond sponsored first-page ads.
-            if query_index in selected_second_pages and term not in PRIVATE_SEARCH_URLS:
-                next_url = next((urljoin(BASE, h) for h in page.links
-                                 if '/q/' in h and '/p/2/' in h
-                                 and urlparse(urljoin(BASE, h)).hostname == 'www.marktplaats.nl'), None)
+            if query_index in selected_second_pages:
+                next_url = second_search_page_url(term, page)
                 if next_url:
                     time.sleep(REQUEST_DELAY_SECONDS)
                     search_requests += 1
-                    more, _, _ = fetch(next_url)
-                    # Pagination often repeats sponsored ads from page one.
-                    # Only count genuinely additional listing IDs to assess
-                    # whether page-two requests are worth future scan slots.
-                    extra_page = parse(more)
-                    first_urls = list(page.links) + list(search_page_records(page.scripts))
-                    extra_urls = list(extra_page.links) + list(search_page_records(extra_page.scripts))
-                    # JSON-LD keys are often absolute URLs, while HTML links
-                    # can be relative. Normalize both before comparing IDs.
-                    first_ids = {listing_id(u) for h in first_urls
-                                 for u in [normalize_link(h)] if u and approved_listing_brand(u)}
-                    second_page_ids = {listing_id(u) for h in extra_urls
-                                       for u in [normalize_link(h)] if u and approved_listing_brand(u)} - first_ids
-                    second_page_fetched = True
-                    page = parse(html + more)
-                    extra_search_pages += 1
+                    more = fetch_optional_search_page(next_url, term in PRIVATE_SEARCH_URLS)
+                    if more:
+                        # Pagination often repeats sponsored ads from page one.
+                        # Only count genuinely additional listing IDs to assess
+                        # whether page-two requests are worth future scan slots.
+                        extra_page = parse(more)
+                        first_urls = list(page.links) + list(search_page_records(page.scripts))
+                        extra_urls = list(extra_page.links) + list(search_page_records(extra_page.scripts))
+                        # JSON-LD keys are often absolute URLs, while HTML links
+                        # can be relative. Normalize both before comparing IDs.
+                        first_ids = {listing_id(u) for h in first_urls
+                                     for u in [normalize_link(h)] if u and approved_listing_brand(u)}
+                        second_page_ids = {listing_id(u) for h in extra_urls
+                                           for u in [normalize_link(h)] if u and approved_listing_brand(u)} - first_ids
+                        second_page_fetched = True
+                        page = parse(html + more)
+                        extra_search_pages += 1
 
             new = 0
             query_links = []
