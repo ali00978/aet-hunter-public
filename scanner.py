@@ -48,17 +48,18 @@ PRIVATE_BRAND_SEARCHES = {
 }
 
 
+PRIVATE_SEARCH_YEARS = tuple(range(2007, 2015))
+PRIVATE_YEAR_SEARCHES = {
+    f'{term} {year}': f'{url}q/{year}/'
+    for term, url in PRIVATE_BRAND_SEARCHES.items() for year in PRIVATE_SEARCH_YEARS
+}
+PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 
 
-def private_discovery_search_plan(queries, previous, protected=()):
-    """Replace up to five searches when real private detail yield is poor.
-
-    Preserve comparison targets, at least eight ordinary searches and all
-    existing public request/pacing/backoff limits. Never infer seller status
-    from the filtered URL: independently check each card and detail page.
-    """
+def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
+    """Use existing slots for private listings when deliveries fall short."""
     queries = list(queries)
     if not isinstance(previous, dict) or previous.get('scan_health') != 'ok':
         return queries
@@ -68,19 +69,34 @@ def private_discovery_search_plan(queries, previous, protected=()):
     checked = previous.get('detail_pages_attempted')
     private = previous.get('fixed_private_candidates')
     if (type(checked) is not int or type(private) is not int
-            or not 30 <= checked <= MAX_TOTAL_REQUESTS
-            or not 0 <= private <= checked or private >= PRIVATE_DISCOVERY_TARGET):
+            or not 0 <= private <= checked <= MAX_TOTAL_REQUESTS):
         return queries
-    replaceable = [i for i in range(len(queries) - 1, -1, -1)
-                   if queries[i] not in protected and queries[i] not in PRIVATE_BRAND_SEARCHES]
-    count = min(len(PRIVATE_BRAND_SEARCHES), len(replaceable), max(0, len(queries) - 8))
-    for index, term in zip(reversed(replaceable[:count]), PRIVATE_BRAND_SEARCHES):
+    # Older encrypted states have detail counts but no receiver acknowledgement count.
+    delivered = previous.get('new_deliveries_acknowledged')
+    if type(delivered) is int and 0 <= delivered <= 100:
+        if delivered >= PRIVATE_DISCOVERY_TARGET:
+            return queries
+    elif checked < 30 or private >= PRIVATE_DISCOVERY_TARGET:
+        return queries
+    # Keep eight ordinary searches and all targeted comparable searches. Two
+    # year cohorts per make alternate across runs instead of repeating page one.
+    terms = list(PRIVATE_BRAND_SEARCHES)
+    for shift in (0, len(PRIVATE_SEARCH_YEARS) // 2):
+        for index, term in enumerate(PRIVATE_BRAND_SEARCHES):
+            year = PRIVATE_SEARCH_YEARS[(scan_slot + index + shift) % len(PRIVATE_SEARCH_YEARS)]
+            terms.append(f'{term} {year}')
+    replaceable = [i for i in reversed(range(len(queries)))
+                   if queries[i] not in protected and queries[i] not in PRIVATE_SEARCH_URLS]
+    ordinary = sum(term not in PRIVATE_SEARCH_URLS for term in queries)
+    slots = min(len(replaceable), max(0, ordinary - 8))
+    additions = [term for term in terms if term not in queries][:slots]
+    for index, term in zip(reversed(replaceable[:len(additions)]), additions):
         queries[index] = term
     return queries
 
 
 def public_search_url(term):
-    return PRIVATE_BRAND_SEARCHES.get(term) or BASE + '/q/' + quote(term) + '/'
+    return PRIVATE_SEARCH_URLS.get(term) or BASE + '/q/' + quote(term) + '/'
 
 
 def approved_listing_brand(url):
@@ -3014,7 +3030,7 @@ def main():
     reference_targets = comparison_reference_targets(prior_candidates, run_now)
     selected_queries = list(dict.fromkeys(list(comparison_targets) + selected_queries))[:SEARCHES_PER_RUN]
     selected_queries = private_discovery_search_plan(
-        selected_queries, previous_status, protected=comparison_targets)
+        selected_queries, previous_status, protected=comparison_targets, scan_slot=scan_slot)
     previous_query_history = previous_status.get('comparison_search_history')
     if not isinstance(previous_query_history, dict):
         previous_query_history = {}
@@ -3028,7 +3044,7 @@ def main():
     # indices scarce page-two slots that the scan loop cannot actually use.
     # Retain exactly the existing overall page-two allowance.
     ordinary_indices = [i for i, term in enumerate(selected_queries)
-                        if term not in PRIVATE_BRAND_SEARCHES]
+                        if term not in PRIVATE_SEARCH_URLS]
     selected_second_pages = {ordinary_indices[i] for i in select_second_page_queries(
         [selected_queries[i] for i in ordinary_indices], metric_history,
         page_limit=(len(selected_queries) + 2) // 3)}
@@ -3082,7 +3098,7 @@ def main():
             second_page_ids = set()
             second_page_fetched = False
             # Follow a real pagination link to reach beyond sponsored first-page ads.
-            if query_index in selected_second_pages and term not in PRIVATE_BRAND_SEARCHES:
+            if query_index in selected_second_pages and term not in PRIVATE_SEARCH_URLS:
                 next_url = next((urljoin(BASE, h) for h in page.links
                                  if '/q/' in h and '/p/2/' in h
                                  and urlparse(urljoin(BASE, h)).hostname == 'www.marktplaats.nl'), None)
@@ -4157,6 +4173,9 @@ def main():
         'search_pages_requested': search_requests,
         'private_brand_searches_completed': sum(
             term in PRIVATE_BRAND_SEARCHES and metrics.get('http_status') == 200
+            for term, metrics in query_metrics.items()),
+        'private_year_searches_completed': sum(
+            term in PRIVATE_YEAR_SEARCHES and metrics.get('http_status') == 200
             for term, metrics in query_metrics.items()), 'extra_search_pages': extra_search_pages,
         'detail_pages_attempted': attempted_detail_requests,
         # A budget cap or seller filter is not a recent-history cooldown.

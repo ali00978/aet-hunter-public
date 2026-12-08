@@ -100,7 +100,8 @@ def seller_evidence(item):
                 'zakelijk', 'handelaar', 'bedrijf')
     private = ('consumer', 'private', 'individual', 'particulier')
     explicit = {str(item.get(key) or '').strip().lower()
-                for key in ('seller_platform_type', 'seller_type', 'seller_advertiser_type')}
+                for key in ('seller_platform_type', 'seller_type', 'seller_advertiser_type',
+                                       'seller_extended_advertiser_type')}
     reasons = []
     if explicit.intersection(business):
         reasons.append('Zakelijke verkoper volgens advertentiegegevens')
@@ -190,6 +191,10 @@ def search_page_records(scripts):
             # invalid/unhashable keys instead of losing every listing on page.
             attrs = {a['key']: a.get('value') for a in raw_attributes
                      if isinstance(a, dict) and isinstance(a.get('key'), str)}
+            extended = row.get('extendedAttributes')
+            extended_advertiser = next((a.get('value') for a in extended
+                                        if isinstance(a, dict) and a.get('key') == 'advertiser'),
+                                       None) if isinstance(extended, list) else None
             pictures = row.get('pictures')
             pictures = pictures if isinstance(pictures, list) else []
             image_urls = row.get('imageUrls')
@@ -198,6 +203,7 @@ def search_page_records(scripts):
             record = {'url': url, 'title': row.get('title'), 'seller_name': seller.get('sellerName'),
                       'seller_platform_type': seller.get('sellerType'),
                       'seller_advertiser_type': attrs.get('advertiser'),
+                      'seller_extended_advertiser_type': extended_advertiser,
                       'location': (row['location'].get('cityName')
                                    if isinstance(row.get('location'), dict) else None),
                       'price_type': info.get('priceType'),
