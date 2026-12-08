@@ -48,6 +48,10 @@ PRIVATE_BRAND_SEARCHES = {
 }
 
 
+PRIVATE_DISCOVERY_TARGET = 50
+DISCOVERY_EXPAND_BELOW = 25
+
+
 def private_discovery_search_plan(queries, previous, protected=()):
     """Replace up to five searches when real private detail yield is poor.
 
@@ -65,7 +69,7 @@ def private_discovery_search_plan(queries, previous, protected=()):
     private = previous.get('fixed_private_candidates')
     if (type(checked) is not int or type(private) is not int
             or not 30 <= checked <= MAX_TOTAL_REQUESTS
-            or not 0 <= private <= checked or private >= 20):
+            or not 0 <= private <= checked or private >= PRIVATE_DISCOVERY_TARGET):
         return queries
     replaceable = [i for i in range(len(queries) - 1, -1, -1)
                    if queries[i] not in protected and queries[i] not in PRIVATE_BRAND_SEARCHES]
@@ -903,7 +907,8 @@ def affordable_search_pool_split(previous):
     examined = previous.get('search_cards_considered')
     if (not isinstance(fresh, int) or isinstance(fresh, bool)
             or not isinstance(examined, int) or isinstance(examined, bool)
-            or fresh < 0 or examined < 100 or fresh > 2):
+            or not 0 <= fresh <= examined or examined < 100
+            or fresh >= DISCOVERY_EXPAND_BELOW):
         return baseline
     return (20, SEARCHES_PER_RUN - 20)
 
@@ -929,12 +934,10 @@ def adaptive_discovery_variant_count(previous, backlog_ready, ceiling=VALUE_SEAR
     checked = previous.get('search_cards_considered')
     if (not isinstance(fresh, int) or isinstance(fresh, bool)
             or not isinstance(checked, int) or isinstance(checked, bool)
-            or checked < 30 or fresh < 0):
+            or checked < 30 or not 0 <= fresh <= checked):
         return default
-    if fresh == 0:
+    if fresh < DISCOVERY_EXPAND_BELOW:
         return ceiling
-    if fresh <= 2:
-        return min(ceiling, default+1)
     return default
 
 
