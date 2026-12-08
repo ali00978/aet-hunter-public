@@ -214,12 +214,43 @@ class MarktplaatsTests(unittest.TestCase):
             "https://www.marktplaats.nl/l/auto-s/opel/f/particulier/10898/")
         self.assertEqual(scanner.public_search_url("opel corsa"),
             "https://www.marktplaats.nl/q/opel%20corsa/")
-        for change in ({"fixed_private_candidates": 30}, {"scan_health": "partial_errors"},
+        for change in ({"fixed_private_candidates": 50}, {"scan_health": "partial_errors"},
                        {"detail_errors": 1}, {"fixed_private_candidates": True},
                        {"blocked_this_run": True}):
             self.assertEqual(scanner.private_discovery_search_plan(
                 queries, {**status, **change}), queries)
         self.assertEqual(scanner.private_discovery_search_plan(queries[:8], status), queries[:8])
+
+    def test_discovery_does_not_stop_at_twenty_private_ads(self):
+        queries = ["opel corsa", "toyota aygo"] + ["model " + str(i) for i in range(26)]
+        status = {"scan_health": "ok", "detail_pages_attempted": 81,
+                  "fixed_private_candidates": 20}
+        for count in (20, 35, 49):
+            plan = scanner.private_discovery_search_plan(
+                queries, {**status, "fixed_private_candidates": count})
+            self.assertEqual(len(plan), len(queries))
+            self.assertEqual(set(plan) & set(scanner.PRIVATE_BRAND_SEARCHES),
+                             set(scanner.PRIVATE_BRAND_SEARCHES))
+        self.assertEqual(scanner.private_discovery_search_plan(
+            queries, {**status, "fixed_private_candidates": 50}), queries)
+
+    def test_discovery_expands_before_fresh_stock_is_exhausted(self):
+        status = {"scan_health": "ok", "search_cards_considered": 816,
+                  "unseen_affordable_private_search_cards": 10}
+        for count in (0, 2, 10, 24):
+            metrics = {**status, "unseen_affordable_private_search_cards": count}
+            self.assertEqual(scanner.affordable_search_pool_split(metrics), (20, 8))
+            self.assertEqual(scanner.adaptive_discovery_variant_count(metrics, False),
+                             scanner.VALUE_SEARCHES_PER_RUN)
+        for changes in ({"unseen_affordable_private_search_cards": 25},
+                        {"unseen_affordable_private_search_cards": 817},
+                        {"unseen_affordable_private_search_cards": True},
+                        {"blocked_this_run": True}, {"detail_errors": 1}):
+            metrics = {**status, **changes}
+            self.assertEqual(scanner.affordable_search_pool_split(metrics), (18, 10))
+            self.assertEqual(scanner.adaptive_discovery_variant_count(metrics, False), 3)
+        self.assertEqual(scanner.adaptive_discovery_variant_count(status, True), 3)
+        self.assertEqual(scanner.adaptive_discovery_variant_count(status, False, ceiling=4), 4)
 
     def test_private_price_hint_can_win_detail_slot_over_unknown_seller(self):
         unknown = URL.replace("m123", "m85201")
