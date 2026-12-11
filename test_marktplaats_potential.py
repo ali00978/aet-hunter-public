@@ -308,6 +308,35 @@ class PotentialCandidateTests(unittest.TestCase):
                             for x in result[0]['potential_notes']))
         self.assertTrue(any('biedgrens' in x for x in result[1]['potential_notes']))
 
+    def test_same_evidence_tier_prefers_higher_net_margin_over_cheaper_purchase(self):
+        comparison = {'status':'indicatieve_vraagprijzen','sample_size':6,
+                      'confidence':'goed_onderbouwde_vraagprijzen',
+                      'median_asking_price_eur':4000,'high_price_dispersion':False}
+        cheap = self.car(99001, price=1800, market_comparison=comparison,
+                         estimated_costs_allowance_eur=450)
+        better = self.car(99002, price=2400,
+                          market_comparison={**comparison,'median_asking_price_eur':6000},
+                          estimated_costs_allowance_eur=450)
+        selected = select_potential_candidates([cheap, better], [], now=self.now)
+        self.assertEqual([r['url'] for r in selected], [better['url'], cheap['url']])
+        self.assertEqual(selected[0]['potential_trade_tier'], selected[1]['potential_trade_tier'])
+        self.assertGreater(selected[0]['potential_net_margin_eur'], selected[1]['potential_net_margin_eur'])
+
+    def test_new_delivery_reservation_prefers_real_margin_over_generic_score(self):
+        from scanner import comparison_research_shortlist
+        comparison = {'status':'indicatieve_vraagprijzen','sample_size':6,
+                      'confidence':'goed_onderbouwde_vraagprijzen',
+                      'median_asking_price_eur':4000,'high_price_dispersion':False}
+        cheap = self.car(99003, price=1800, market_comparison=comparison,
+                         estimated_costs_allowance_eur=450, score=99)
+        better = self.car(99004, price=2400,
+                          market_comparison={**comparison,'median_asking_price_eur':6000},
+                          estimated_costs_allowance_eur=450, score=1)
+        selected, _ = comparison_research_shortlist(
+            [cheap, better], self.now, limit=1, reserve=0,
+            delivered_ids=set(), new_reserve=1)
+        self.assertEqual([r['url'] for r in selected], [better['url']])
+
     def test_sparse_or_single_seller_comparables_cannot_claim_strong_margin(self):
         # Even a very large theoretical price gap is not strong evidence when
         # the reference sample lacks independent sellers or known variants.
