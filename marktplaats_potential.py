@@ -205,7 +205,11 @@ def _candidate(row, now, max_price, diagnostics=None):
                 3 if seller == 'particulier' and evidence is None else
                 4 if seller == 'particulier' else
                 5 if evidence is None or evidence['net_eur'] > 0 else 6)
+    # Within each evidence tier, prioritize actual estimated net room over
+    # arbitrary EUR 2000 and percentage-discount cutoffs. Unknown margins
+    # retain their existing research tier and never become verified deals.
     rank = (priority, 0 if compared else 1,
+            -evidence['net_eur'] if evidence is not None else 0,
             0 if kind == 'FIXED' and price <= 2000 else 1,
             0 if discount >= .15 else 1,
             -max(0,min(100,score)), -stamp.timestamp())

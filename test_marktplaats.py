@@ -169,7 +169,9 @@ class MarktplaatsTests(unittest.TestCase):
                  "price": 1200, "score": 100 if u in old else 30,
                  "checked_at": now.isoformat()} for u in old + fresh]
         delivered = {"marktplaats:" + scanner.listing_id(u) for u in old}
-        with patch("marktplaats_potential._candidate", side_effect=lambda row, *_: row):
+        with patch("marktplaats_potential._candidate", side_effect=lambda row, *_: {
+                **row, "potential_fixed_asking_price": True,
+                "potential_sort": (3, 1, 0, 0, 1, -row["score"])}):
             chosen, reserved = scanner.comparison_research_shortlist(
                 rows, now, limit=200, reserve=20, delivered_ids=delivered,
                 new_reserve=100)
