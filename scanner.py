@@ -2668,17 +2668,29 @@ def comparison_research_shortlist(rows, now, limit=100, reserve=20,
         acknowledged = set(delivered_ids)
         budget = min(new_reserve, max(0, limit - len(saved)))
         added = 0
+        fresh_candidates = []
         for row in ordered:
-            if added >= budget:
-                break
             url = row.get('url')
             if (not approved_listing_brand(url)
                     or listing_id(url) in seen
-                    or 'marktplaats:' + listing_id(url) in acknowledged
-                    or _candidate(row, now, MAX_BUY_PRICE) is None):
+                    or 'marktplaats:' + listing_id(url) in acknowledged):
+                continue
+            candidate = _candidate(row, now, MAX_BUY_PRICE)
+            if candidate is not None:
+                fresh_candidates.append((candidate, row))
+        # Reserve real fixed-price stock before bids and rank by net-margin
+        # evidence, not the general research score. Avoid letting duplicate
+        # versions of one listing consume the reservation.
+        fresh_candidates.sort(key=lambda pair: (
+            not pair[0]['potential_fixed_asking_price'], pair[0]['potential_sort']))
+        for candidate, row in fresh_candidates:
+            if added >= budget:
+                break
+            key = listing_id(row['url'])
+            if key in seen:
                 continue
             saved.append(row)
-            seen.add(listing_id(url))
+            seen.add(key)
             added += 1
     for row in ordered:
         if len(saved) >= limit:
@@ -3843,7 +3855,7 @@ def main():
     older = [row for row in older if row.get('buyer_queue') != 'uitsluiten']
     visible, retained_comparison_research = comparison_research_shortlist(
         results + older, datetime.now(timezone.utc), limit=200, reserve=20,
-        delivered_ids=delivered_to_pro, new_reserve=100)
+        delivered_ids=delivered_to_pro, new_reserve=150)
     write_json_state(OUTPUT, visible)
     # Separate fresh, actionable review list from the historical 100-ad research archive.
     hotlist = []
