@@ -208,6 +208,7 @@ def search_page_records(scripts):
                                    if isinstance(row.get('location'), dict) else None),
                       'price_type': info.get('priceType'),
                       'reserved': row.get('reserved') is True or row.get('isReserved') is True,
+                      'unavailable': any(row.get(k) is True for k in ('isSold', 'isExpired', 'isDeleted')),
                       'price': euros if info.get('priceType') == 'FIXED' else None,
                       'minimum_bid_eur': euros if info.get('priceType') == 'MIN_BID' else None,
                       'year': attrs.get('constructionYear'), 'mileage_km': attrs.get('mileage'),

@@ -32,6 +32,21 @@ def _date(value):
         return None
 
 
+def usable_partial_scan(status):
+    """Only isolated transient failures. No sync during provider restrictions."""
+    if (not isinstance(status, dict) or status.get("scan_health") != "partial_errors"
+            or status.get("blocked_this_run") is not False
+            or status.get("global_backoff_active") is not False):
+        return False
+    counts = [status.get(k) for k in ("search_pages_requested", "detail_pages_attempted",
+              "search_errors", "detail_errors", "requests_attempted_total", "candidate_count")]
+    if not all(type(n) is int and 0 <= n <= 145 for n in counts):
+        return False
+    pages, details, se, de, total, found = counts
+    return (pages + details == total and se < pages and de < details and
+            0 < found <= details - de and 0 < (se + de) * 10 <= total)
+
+
 def envelope(source, run_id, attempt, now=None, combined=None, source_status=None):
     if source not in CONFIG:
         raise ValueError("Unknown Hunter provider")
@@ -45,6 +60,17 @@ def envelope(source, run_id, attempt, now=None, combined=None, source_status=Non
     if not isinstance(status, dict):
         raise ValueError("Scan status is invalid")
     valid = status.get("scan_health") == "ok" if source == "marktplaats" else status.get("status") == "ok"
+    if source == "marktplaats" and usable_partial_scan(status):
+        start = _date(status.get("scan_started_at"))
+        end = _date(status.get("checked_at"))
+        rows = combined.get("candidates") if isinstance(combined, dict) else None
+        valid = (start is not None and end is not None and start <= end and
+                 isinstance(rows, list) and bool(rows) and all(
+                    isinstance(r,dict) and r.get("source") == "marktplaats" and
+                    r.get("availability") == "not_confirmed" and
+                    r.get("price_type") == "advertised_fixed" and
+                    _date(r.get("checked_at")) and start <= _date(r["checked_at"]) <= end
+                    for r in rows))
     if not valid:
         raise ValueError("Only completed healthy provider scans may synchronize")
     scanned = _date(status.get("checked_at"))

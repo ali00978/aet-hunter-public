@@ -14,7 +14,7 @@ FORMAT="aet-pro.hunter.v1"
 DEST=Path(os.environ.get("AET_HUNTER_STATE_DIR", Path(__file__).resolve().parent))/"hunter_pro_export.json"
 ID=re.compile(r"/v/auto-s/[^/]+/([ma]\d+)(?:-[^/]*)?")
 def amount(value):
-    return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) and 0<value<=1_000_000
+    return isinstance(value,(int,float)) and not isinstance(value,bool) and 0<value<=1_000_000 and math.isfinite(value)
 def date(value):
     try:
         moment=datetime.fromisoformat(value.replace("Z","+00:00"))
@@ -49,9 +49,10 @@ def clearly_outside_almere_area(location):
 
 def candidate(row,archive=False):
     if not isinstance(row,dict) or row.get("reserved") or row.get("unavailable") or row.get("severe_technical_risk"):return None
-    if clearly_outside_almere_area(row.get("location")):return None
+    minutes = row.get("driving_minutes_from_almere")
+    if clearly_outside_almere_area(row.get("location")) or (amount(minutes) and minutes > 90):return None
     locator=canonical(row.get("url"))
-    if not locator:return None
+    if not locator or locator[1].split("/")[5] in ("volvo","alfa-romeo","alfa"):return None
     # Never accept a falsely low primary odometer when another observed
     # field is >330k or materially contradictory. The old get(default)
     # also lost the valid 'mileage' fallback when 'mileage_km' existed as None.
@@ -132,6 +133,30 @@ def candidate(row,archive=False):
         "photo_urls":photo_urls(photo_sources)[:5],
         "checked_at":checked,"availability":"historical_unverified" if archive else "not_confirmed",
     }
+    result["deal_class"] = "onderzoek"
+    result["driving_minutes_from_almere"] = minutes if amount(minutes) and minutes <= 90 else None
+    history = row.get("price_history")
+    result["price_history"] = [
+        {"price_eur": h["price_eur"], "checked_at": date(h.get("checked_at"))}
+        for h in (history[-12:] if isinstance(history, list) else [])
+        if isinstance(h, dict) and amount(h.get("price_eur")) and h["price_eur"] <= 12000
+        and date(h.get("checked_at")) and datetime.fromisoformat(date(h["checked_at"])) < datetime.fromisoformat(checked)
+    ]
+    evidence = row.get("trade_estimate")
+    if (fixed and credible and isinstance(evidence, dict) and not archive
+            and not row.get("not_rechecked_this_run")
+            and all(amount(evidence.get(k)) for k in ("resale_eur","costs_eur","target_eur"))
+            and evidence["target_eur"] >= 500 and evidence["resale_eur"] <= round(median * .85)):
+        sale, costs, goal = (evidence[k] for k in ("resale_eur","costs_eur","target_eur"))
+        net = round(sale - costs - fixed, 2)
+        result["trade_estimate"] = {"resale_eur":sale, "costs_eur":costs,
+            "target_eur":goal, "net_eur":net, "max_buy_eur":min(3000,max(0,sale-costs-goal))}
+        if (net >= goal and seller == "particulier" and km and year
+                and row.get("potential_category") == "vaste_prijs"
+                and row.get("deal_class") in ("uitstekend", "mogelijk")):
+            result["deal_class"] = ("uitstekend" if row["deal_class"] == "uitstekend"
+                and sample >= 5 and compar.get("confidence") == "goed_onderbouwde_vraagprijzen"
+                else "mogelijk")
     # A seller may change the Marktplaats URL slug without changing the car.
     # Keep the latest clickable URL but don't create a false update event.
     stable={k:v for k,v in result.items() if k not in ("rank","url")}

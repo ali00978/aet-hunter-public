@@ -316,6 +316,40 @@ def provider_status_label(status):
     return value if isinstance(value,str) and value in allowed else "unknown"
 
 
+def delivery_report(candidates, status, receipts):
+    """Bounded public metrics only. A Worker receipt is not a phone receipt."""
+    classes = ("uitstekend", "mogelijk", "onderzoek")
+    counts = {k:0 for k in classes}
+    for car in candidates:
+        label = car.get("deal_class")
+        counts[label if label in classes else "onderzoek"] += 1
+    delivery = "voldoende" if len(candidates) >= 50 else "laag" if candidates else "leeg"
+    print("marktplaats: opbrengst=" + delivery + ", " +
+          ", ".join(k+"="+str(v) for k,v in counts.items()) +
+          ", route_onbekend=" + str(sum(c.get("driving_minutes_from_almere") is None
+                                         for c in candidates)), flush=True)
+    for field in ("withdrawn_on_search", "deeper_pages", "private_model_pages",
+                  "unseen_affordable_private_search_cards"):
+        n = status.get(field)
+        if type(n) is int and 0 <= n <= 20000:
+            print("marktplaats: " + field + "=" + str(n), flush=True)
+    notices = [r.get("notification") for r in receipts]
+    confirmed = sum(n == "stored" for n in notices)
+    failed = sum(n == "failed" for n in notices)
+    print("marktplaats: appmeldingen_opgeslagen=" + str(confirmed) +
+          ", melding_mislukt=" + str(failed) + ", push_ontvangst=onbekend", flush=True)
+    if len(candidates) < 50 or failed or status.get("scan_health") != "ok":
+        # GitHub annotation only in the live job, never in offline test output.
+        message = ("Marktplaats: " + str(len(candidates)) +
+                   " nieuwe bevestigde overdrachten, doel 50-100. Meldingsfouten: " + str(failed)
+                   + ". Deelscan: " + str(status.get("scan_health") == "partial_errors"))
+        if os.getenv("AET_HUNTER_PLATFORM") == "marktplaats":
+            print("::warning title=Hunter opbrengst controleren::" + message, flush=True)
+        else:
+            print(message, flush=True)
+    return counts
+
+
 def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
     env = env if env is not None else os.environ
     if platform not in ("marktplaats", "facebook"):
@@ -423,6 +457,9 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                       ", al_eerder_doorgestuurd=" + str(diagnostics[3]),
                       flush=True)
             healthy = status.get("scan_health") == "ok"
+            partial = hunter_sync.usable_partial_scan(status)
+            if partial:
+                print("marktplaats: scan_health=partial_errors, alleen verse detailcontroles", flush=True)
         else:
             from public_apify_collector import collect
             status = collect(root, env, persist)
@@ -443,7 +480,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 print("facebook: eerdere Apify-run hersteld zonder nieuwe start",
                       flush=True)
         print(platform + ": healthy=" + str(healthy))
-        if not healthy:
+        if not healthy and not (platform == "marktplaats" and partial):
             if platform == "marktplaats":
                 failure = safe_marktplaats_failure_summary(status)
                 if failure is not None:
@@ -529,6 +566,14 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 broader_mp_feed = {**broader_mp_feed, "cars": [], "count": 0}
                 print("marktplaats: alleen_historisch_onderzoek; geen_nieuwe_leads",
                       flush=True)
+            if partial:
+                start = hunter_sync._date(status.get("scan_started_at"))
+                end = hunter_sync._date(status.get("checked_at"))
+                fresh = [c for c in broader_mp_feed.get("cars", []) if
+                         c.get("price_type") == "FIXED" and not c.get("not_rechecked_this_run")
+                         and start and end and hunter_sync._date(c.get("checked_at"))
+                         and start <= hunter_sync._date(c.get("checked_at")) <= end]
+                broader_mp_feed = {**broader_mp_feed, "cars":fresh, "count":len(fresh)}
             previous_mp_signatures = known_delivery_keys(checkpoint)
         # Always write inside the PRIVATE temp state directory. Calling
         # write(now=now) would use the module's import-time default OUTPUT,
@@ -564,6 +609,9 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
         per_batch = mp_limit if platform == "marktplaats" else 30
         chunks = [candidates[i:i + per_batch]
                   for i in range(0, len(candidates), per_batch)] or [[]]
+        if platform == "marktplaats" and partial and not candidates:
+            return "unhealthy"
+        receipts = []
         total_sent = 0
         for index, chunk in enumerate(chunks):
             batch = dict(scoped)
@@ -592,8 +640,10 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             acknowledge(root, platform,
                         {car["id"]: signatures[car["id"]] for car in chunk},
                         persist)
+            receipts.append(answer)
             total_sent += len(chunk)
         if platform == "marktplaats":
+            status["delivery_classes"] = delivery_report(candidates, status, receipts)
             status["new_deliveries_acknowledged"] = total_sent
             scanner.write_json_state(status_path, status)
             persist()

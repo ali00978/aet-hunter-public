@@ -502,3 +502,28 @@ class UnsentResearchCapTests(unittest.TestCase):
         self.assertEqual(len(selected), 100)
         self.assertTrue({'m'+str(84000+i) for i in range(5)} <= ids)
         self.assertFalse({'m'+str(85000+i) for i in range(5)} & ids)
+
+class PurchaseExportTests(unittest.TestCase):
+    def test_margin_reaches_worker_and_boundaries_remain_hard(self):
+        from hunter_pro_export import candidate
+        now = datetime.now(timezone.utc)
+        car = dict(url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
+            year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
+            description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
+            driving_minutes_from_almere=90,
+            price_history=[dict(price_eur=1450,checked_at=(now-timedelta(days=1)).isoformat())],
+            market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
+                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen'))
+        def pick(**patch):
+            return select_potential_candidates([{**car,**patch}],[],now=now,max_price=9000)
+        data = candidate(pick()[0])
+        self.assertEqual(data['deal_class'],'uitstekend')
+        self.assertEqual(data['price_history'][0]['price_eur'],1450)
+        self.assertIsNone(data['confirmed_profit_eur'])
+        self.assertEqual(data['trade_estimate']['net_eur'],3400-1250-data['trade_estimate']['costs_eur'])
+        self.assertEqual(candidate(pick(price=2900)[0])['deal_class'],'onderzoek')
+        self.assertEqual(candidate(pick(not_rechecked_this_run=True)[0])['deal_class'],'onderzoek')
+        self.assertFalse(pick(price=3001))
+        self.assertFalse(pick(driving_minutes_from_almere=91))
+        self.assertFalse(pick(mileage_km=330001))
+        self.assertIsNone(candidate({**car,'url':URL.replace('opel','volvo')}))
