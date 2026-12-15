@@ -216,10 +216,12 @@ def _candidate(row, now, max_price, diagnostics=None):
             0 if discount >= .15 else 1,
             -max(0,min(100,score)), -stamp.timestamp())
     # Financial tier is separate from route and availability checks.
-    tier_label = 'onderzoek'
-    if (_amount(travel) and 0 < travel <= 90 and evidence and evidence['net_eur'] >= evidence['target_eur'] and
-            enough_details and seller == 'particulier' and category == 'vaste_prijs'):
-        tier_label = 'uitstekend' if strong else 'mogelijk'
+    financial_tier = 'onderzoek'
+    if (evidence and evidence['net_eur'] >= evidence['target_eur'] and enough_details
+            and seller == 'particulier' and category == 'vaste_prijs'):
+        financial_tier = 'uitstekend' if strong and sample >= 5 else 'mogelijk'
+    in_range = _amount(travel) and 0 < travel <= 90
+    tier_label = financial_tier if in_range else 'onderzoek'
     if not _amount(travel) or not travel:
         notes.append('Reistijd vanuit Almere onbekend. Controleer maximaal 90 minuten voor inkoop.')
     if diagnostics is not None:
@@ -227,13 +229,13 @@ def _candidate(row, now, max_price, diagnostics=None):
     # Rank approved routes ahead of unconfirmed journeys at the same margin.
     preferred = ident.get('brand') in ('volkswagen', 'opel', 'peugeot', 'renault', 'toyota')
     rank = (*rank[:3],
-            0 if preferred else 1, *rank[3:])
+            0 if in_range else 1, 0 if preferred else 1, *rank[3:])
     return {**row, 'seller_type':seller, 'potential_category':category,
             'potential_category_label':CATEGORIES[category],
             'potential_display_price':price_label, 'potential_notes':notes,
             'potential_model_key':model_key, 'potential_sort':rank,
             'potential_trade_tier':tier,
-            'deal_class':tier_label, 'trade_estimate':evidence,
+            'deal_class':tier_label, 'financial_tier':financial_tier, 'trade_estimate':evidence,
             'potential_seller_review_required':seller_review_required,
             'potential_net_margin_eur':evidence['net_eur'] if evidence is not None else None,
             'potential_target_margin_eur':evidence['target_eur'] if evidence is not None else None,

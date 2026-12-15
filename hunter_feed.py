@@ -72,7 +72,7 @@ def build(now=None, max_price=3000, limit=30, excluded_listing_ids=None):
                'potential_rank','potential_category','potential_category_label',
                'potential_display_price','potential_notes',
                'potential_seller_review_required','potential_trade_tier',
-               'potential_checked_at','deal_class','trade_estimate','price_history',
+               'potential_checked_at','deal_class','financial_tier','trade_estimate','price_history',
                'not_rechecked_this_run','driving_minutes_from_almere',
                'search_card_mileage_hint_km','seller_platform_type','seller_advertiser_type',
                'seller_extended_advertiser_type')
@@ -115,3 +115,38 @@ def read(now=None,max_price=3000):
 if __name__ == '__main__':
     info=snapshot()
     print(f"App Hunter feed: {info['count']} / 30 cars; archived={info['archived']}; scan={info['scan_checked_at']}")
+
+def previously_seen_rechecks(known, status, now):
+    """Update confirmed detail observations without generating new-car alerts."""
+    from hunter_pro_export import candidate, canonical
+    start, end = _time(status.get("scan_started_at")), _time(status.get("checked_at"))
+    if (not known or not start or not end or start > end
+            or end-start > timedelta(minutes=30) or status.get("scan_health") != "ok"):
+        return []
+    research = _json(RESEARCH)
+    if not isinstance(research, list):
+        return []
+    eligible = []
+    for row in research:
+        if (not isinstance(row, dict) or row.get("price_type") != "FIXED"
+                or row.get("not_rechecked_this_run") or row.get("source") != "marktplaats"):
+            continue
+        checked = _time(row.get("checked_at"))
+        key = canonical(row.get("url"))
+        if checked and start <= checked <= end and key and "marktplaats:"+key[0] in known:
+            eligible.append(row)
+    if not eligible:
+        return []
+    ranked = select_potential_candidates(eligible, [], limit=100, now=now)
+    updates = []
+    for row in ranked:
+        car = candidate(row)
+        if car and car["price_type"] == "advertised_fixed":
+            updates.append(car)
+    # Price drops and newly supported estimates take precedence. No personal
+    # description or seller name is part of the normalized export.
+    def priority(car):
+        history = car["price_history"]
+        previous = history[-1]["price_eur"] if history else car["asking_price_eur"]
+        return (min(0,car["asking_price_eur"] - previous), not history, not car.get("trade_estimate"))
+    return sorted(updates, key=priority)[:8]

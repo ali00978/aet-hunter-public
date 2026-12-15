@@ -134,6 +134,7 @@ def candidate(row,archive=False):
         "checked_at":checked,"availability":"historical_unverified" if archive else "not_confirmed",
     }
     result["deal_class"] = "onderzoek"
+    result["financial_tier"] = "onderzoek"
     result["driving_minutes_from_almere"] = minutes if amount(minutes) and minutes <= 90 else None
     history = row.get("price_history")
     result["price_history"] = [
@@ -160,6 +161,11 @@ def candidate(row,archive=False):
         net = round(sale - costs - fixed, 2)
         result["trade_estimate"] = {"resale_eur":sale, "costs_eur":costs,
             "target_eur":goal, "net_eur":net, "max_buy_eur":min(3000,max(0,sale-costs-goal))}
+        tier = row.get("financial_tier", row.get("deal_class"))
+        if (net >= goal and seller == "particulier" and km and year
+                and row.get("potential_category") == "vaste_prijs" and tier in ("mogelijk","uitstekend")):
+            result["financial_tier"] = ("uitstekend" if tier == "uitstekend" and sample >= 5
+                and compar.get("confidence") == "goed_onderbouwde_vraagprijzen" else "mogelijk")
         if (net >= goal and seller == "particulier" and km and year
                 and result["driving_minutes_from_almere"] is not None
                 and row.get("potential_category") == "vaste_prijs"
