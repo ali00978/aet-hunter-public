@@ -1084,3 +1084,53 @@ class FreshYieldAndPendingQueueTests(unittest.TestCase):
             {future: (0, 1000), valid: (0, 1000)},
             {}, set(), {scanner.listing_id(valid)}, now, limit=1)
         self.assertEqual(result[0]['url'], valid)
+
+class AcquisitionRecoveryTests(unittest.TestCase):
+    def test_rotate_private_models_even_when_scheduler_skips_four_windows(self):
+        queries = ['protected'] + ['query'+str(i) for i in range(27)]
+        previous = dict(scan_health='ok', detail_pages_attempted=57,
+                        fixed_private_candidates=18, new_deliveries_acknowledged=4)
+        def plan(slot):
+            result = scanner.private_discovery_search_plan(queries,previous,['protected'],slot)
+            self.assertEqual(len(set(result)),28)
+            self.assertIn('protected',result)
+            return set(result) & set(scanner.PRIVATE_MODEL_SEARCHES)
+        first = plan(0)
+        self.assertEqual(len(first),5)
+        previous['query_metrics_history'] = [{k:dict(http_status=200,unique_cards_seen=20,
+            affordable_private_cards=3,unseen_affordable_private_cards=0) for k in first}]
+        self.assertTrue(first.isdisjoint(plan(4)))
+        previous['new_deliveries_acknowledged'] = 50
+        self.assertFalse(plan(8))
+
+    def test_more_depth_only_when_rendered_and_previous_page_dry(self):
+        term = 'particulier opel corsa'
+        html = ''.join(f'<a class="hz-PaginationLink" aria-label="Pagina {p}">{p}</a>' for p in (2,3,4))
+        previous = dict(http_status=200, second_page_unique_listing_cards=20,
+                        second_page_unseen_affordable_cards=1)
+        def depth(p, **changes):
+            return scanner.private_followup_page(term,scanner.parse(html),
+                [{term:{**previous,'followup_page':p,**changes}}])
+        self.assertEqual(depth(2), (3,scanner.public_search_url(term)+'p/3/'))
+        self.assertEqual(depth(3)[0],4)
+        self.assertEqual(depth(4)[0],2)
+        self.assertEqual(depth(2,second_page_unseen_affordable_cards=5)[0],2)
+        self.assertEqual(depth(2,second_page_unseen_affordable_cards=True)[0],2)
+        html = html.replace('aria-label="Pagina 3"','aria-label="Pagina 3" aria-disabled="true"')
+        self.assertEqual(depth(2)[0],2)
+        self.assertIsNone(scanner.private_followup_page(term,scanner.parse(''),[]))
+
+    def test_sold_card_invalidates_cache_even_after_slug_change(self):
+        for flag in ('isSold','isExpired','isDeleted'):
+            listing = {'vipUrl':URL,flag:True,'priceInfo':{'priceType':'FIXED','priceCents':145000}}
+            source = {'props':{'pageProps':{'searchRequestAndResponse':{'listings':[listing]}}}}
+            facts = scanner.search_page_records([json.dumps(source)])
+            self.assertEqual(scanner.detail_research_category(URL,facts),'clear_risk')
+            self.assertEqual(scanner.prune_superseded_cached_reviews(
+                [{'url':URL+'-old','price':1450}],facts),([],1))
+
+    def test_budget_and_profit_cannot_be_weakened_by_stale_settings(self):
+        from marktplaats_market import minimum_profit
+        self.assertEqual(scanner.configured_max_buy_price('11999'),3000)
+        with patch.dict(os.environ, {'MARKTPLAATS_MIN_PROFIT_EUR':'250'}):
+            self.assertEqual(minimum_profit(),500)

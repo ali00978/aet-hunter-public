@@ -72,7 +72,8 @@ def build(now=None, max_price=3000, limit=30, excluded_listing_ids=None):
                'potential_rank','potential_category','potential_category_label',
                'potential_display_price','potential_notes',
                'potential_seller_review_required','potential_trade_tier',
-               'potential_checked_at')
+               'potential_checked_at','deal_class','trade_estimate','price_history',
+               'not_rechecked_this_run','driving_minutes_from_almere')
     return {'version':1,'generated_at':now.isoformat(),
             'scan_checked_at':state.get('checked_at'),
             'scan_health':state.get('scan_health','onbekend'),

@@ -1615,3 +1615,39 @@ class ReceiverCapacityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RecoveryTelemetryTests(unittest.TestCase):
+    def test_partial_transfer_only_fresh_fixed_when_not_blocked(self):
+        import hunter_sync
+        now = datetime.now(timezone.utc)
+        status = dict(scan_health="partial_errors", search_pages_requested=10,
+            detail_pages_attempted=40, requests_attempted_total=50, detail_errors=1,
+            search_errors=0, blocked_this_run=False, global_backoff_active=False,
+            candidate_count=8, scan_started_at=(now-timedelta(minutes=10)).isoformat(),
+            checked_at=now.isoformat())
+        car = dict(id="marktplaats:m123",source="marktplaats",price_type="advertised_fixed",
+                   availability="not_confirmed",checked_at=now.isoformat())
+        def send(s=status, c=car):
+            return hunter_sync.envelope("marktplaats","12","1",now=now,source_status=s,
+                combined={"schema":"aet-pro.hunter.v2","candidates":[c]})
+        self.assertEqual(send()['scan']['candidate_ids'],[car['id']])
+        for change in (dict(blocked_this_run=True),dict(global_backoff_active=True),
+                       dict(detail_errors=6),dict(search_errors=True),dict(scan_health='blocked'),
+                       dict(candidate_count=0),dict(requests_attempted_total=51)):
+            with self.assertRaises(ValueError):
+                send({**status,**change})
+        for change in (dict(price_type='minimum_bid'), dict(availability='historical_unverified'),
+                       dict(checked_at=(now-timedelta(hours=2)).isoformat())):
+            with self.assertRaises(ValueError):
+                send(c={**car,**change})
+
+    def test_alert_is_aggregate_and_no_phone_receipt_is_inferred(self):
+        import io,contextlib
+        output=io.StringIO()
+        with patch.dict('os.environ',{'AET_HUNTER_PLATFORM':'marktplaats'}),contextlib.redirect_stdout(output):
+            counts=runtime.delivery_report([{'id':'private','deal_class':'uitstekend'},
+                {'deal_class':'mogelijk'},{}],{'scan_health':'ok'},[{'notification':'stored'}])
+        self.assertEqual(counts,{'uitstekend':1,'mogelijk':1,'onderzoek':1})
+        self.assertIn('::warning',output.getvalue())
+        self.assertIn('push_ontvangst=onbekend',output.getvalue())
+        self.assertNotIn('private',output.getvalue())

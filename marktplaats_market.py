@@ -15,7 +15,7 @@ _CACHE = {}
 def minimum_profit():
     try:
         value = float(os.environ.get('MARKTPLAATS_MIN_PROFIT_EUR', '500'))
-        return value if math.isfinite(value) and 0 <= value <= 10000 else 500
+        return value if math.isfinite(value) and 500 <= value <= 10000 else 500
     except (ValueError, TypeError, OverflowError):
         return 500
 

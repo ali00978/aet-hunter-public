@@ -22,7 +22,7 @@ MINOR_RE = re.compile(
     r'raammechanisme (?:defect|kapot)|centrale vergrendeling (?:defect|werkt niet))\b')
 
 def _amount(n):
-    return isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) and 0 <= n <= 1_000_000
+    return isinstance(n, (int, float)) and not isinstance(n, bool) and 0 <= n <= 1_000_000 and math.isfinite(n)
 
 def _profit_evidence(row, comparison, price):
     """Conservative scenario from local already-checked data; never guaranteed
@@ -76,7 +76,9 @@ def _candidate(row, now, max_price, diagnostics=None):
     # as the final AET Pro export. Otherwise far-away ads can use the 300-card
     # selection cap and model slots, silently hiding viable local cars.
     # This is not a substitute for a verified 90-minute driving-time check.
-    if clearly_outside_almere_area(row.get('location')):
+    travel = row.get('driving_minutes_from_almere')
+    if (clearly_outside_almere_area(row.get('location')) or
+            (_amount(travel) and travel > 90)):
         return reject('outside_almere_area')
     search = row.get('source') == 'marktplaats_search_card'
     try:
@@ -213,6 +215,13 @@ def _candidate(row, now, max_price, diagnostics=None):
             0 if kind == 'FIXED' and price <= 2000 else 1,
             0 if discount >= .15 else 1,
             -max(0,min(100,score)), -stamp.timestamp())
+    # Financial tier is separate from route and availability checks.
+    tier_label = 'onderzoek'
+    if (evidence and evidence['net_eur'] >= evidence['target_eur'] and
+            enough_details and seller == 'particulier' and category == 'vaste_prijs'):
+        tier_label = 'uitstekend' if strong else 'mogelijk'
+    if not _amount(travel):
+        notes.append('Reistijd vanuit Almere onbekend. Controleer maximaal 90 minuten voor inkoop.')
     if diagnostics is not None:
         diagnostics['eligible'] = diagnostics.get('eligible', 0) + 1
     return {**row, 'seller_type':seller, 'potential_category':category,
@@ -220,6 +229,7 @@ def _candidate(row, now, max_price, diagnostics=None):
             'potential_display_price':price_label, 'potential_notes':notes,
             'potential_model_key':model_key, 'potential_sort':rank,
             'potential_trade_tier':tier,
+            'deal_class':tier_label, 'trade_estimate':evidence,
             'potential_seller_review_required':seller_review_required,
             'potential_net_margin_eur':evidence['net_eur'] if evidence is not None else None,
             'potential_target_margin_eur':evidence['target_eur'] if evidence is not None else None,
@@ -244,6 +254,7 @@ def select_potential_candidates(research, search_cards, max_price=3000, limit=30
     if not _amount(max_price) or max_price < 350 or isinstance(limit,bool) or not isinstance(limit,int) or limit <= 0:
         return []
     limit = min(limit,300)
+    max_price = min(3000, max_price)
     excluded_listing_ids = set(excluded_listing_ids or ())
     raw_rows = list(research or []) + list(search_cards or [])
     if diagnostics is not None:

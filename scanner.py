@@ -53,7 +53,22 @@ PRIVATE_YEAR_SEARCHES = {
     f'{term} {year}': f'{url}q/{year}/'
     for term, url in PRIVATE_BRAND_SEARCHES.items() for year in PRIVATE_SEARCH_YEARS
 }
-PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES}
+# Ordinary public category searches only. Rotate affordable model families
+# independently of wall-clock slots: delayed cron runs can miss entire cohorts.
+PRIVATE_MODELS = {
+    'opel': ('corsa', 'astra', 'agila', 'meriva'),
+    'volkswagen': ('polo', 'golf', 'fox', 'lupo'),
+    'renault': ('clio', 'twingo', 'megane', 'scenic'),
+    'peugeot': ('107', '206', '207', '307'),
+    'toyota': ('aygo', 'yaris', 'corolla', 'verso'),
+}
+PRIVATE_MODEL_SEARCHES = {
+    f'particulier {brand} {model}':
+        PRIVATE_BRAND_SEARCHES[f'particulier {brand}'] + f'q/{model}/'
+    for brand, models in PRIVATE_MODELS.items() for model in models
+}
+PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
+                       **PRIVATE_MODEL_SEARCHES}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 
@@ -85,6 +100,20 @@ def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
         for index, term in enumerate(PRIVATE_BRAND_SEARCHES):
             year = PRIVATE_SEARCH_YEARS[(scan_slot + index + shift) % len(PRIVATE_SEARCH_YEARS)]
             terms.append(f'{term} {year}')
+    if type(delivered) is int and 0 <= delivered < DISCOVERY_EXPAND_BELOW:
+        history = previous.get('query_metrics_history')
+        history = history[-7:] if isinstance(history, list) else []
+        # Avoid immediately repeating a dry search. Within the oldest group
+        # prefer searches with measured fresh, affordable supply.
+        for index, (brand, models) in enumerate(PRIVATE_MODELS.items()):
+            def score(choice):
+                name = f'particulier {brand} {choice}'
+                records = [(i, _valid_fresh_query_counts(item.get(name)))
+                           for i, item in enumerate(history) if isinstance(item, dict)]
+                hits = [(i, c) for i, c in records if c is not None]
+                last, fresh = (hits[-1][0], hits[-1][1][2]) if hits else (-1, 0)
+                return last, -fresh, (models.index(choice) - scan_slot - index) % len(models)
+            terms.append(f'particulier {brand} {min(models, key=score)}')
     replaceable = [i for i in reversed(range(len(queries)))
                    if queries[i] not in protected and queries[i] not in PRIVATE_SEARCH_URLS]
     ordinary = sum(term not in PRIVATE_SEARCH_URLS for term in queries)
@@ -97,6 +126,29 @@ def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
 
 def public_search_url(term):
     return PRIVATE_SEARCH_URLS.get(term) or BASE + '/q/' + quote(term) + '/'
+
+
+def private_followup_page(term, page, history):
+    """Reuse a page-two slot for deeper results only with a real control."""
+    if term not in PRIVATE_SEARCH_URLS:
+        return None
+    depth = 2
+    for snapshot in reversed(history[-7:] if isinstance(history, list) else []):
+        data = snapshot.get(term) if isinstance(snapshot, dict) else None
+        if not isinstance(data, dict) or data.get('http_status') != 200:
+            continue
+        page_no = data.get('followup_page', 2)
+        fresh = data.get('second_page_unseen_affordable_cards')
+        seen = data.get('second_page_unique_listing_cards')
+        if (type(page_no) is int and page_no in (2, 3) and
+                type(fresh) is int and type(seen) is int and
+                0 <= fresh <= 1 and fresh <= seen <= 250 and
+                page_no + 1 in page.pagination_controls):
+            depth = page_no + 1
+        break
+    if depth not in page.pagination_controls:
+        return None
+    return depth, PRIVATE_SEARCH_URLS[term] + f'p/{depth}/'
 
 
 def second_search_page_url(term, page):
@@ -172,7 +224,7 @@ def configured_max_buy_price(raw):
     """Invalid settings must not crash the scanner or silently raise the budget."""
     try:
         value = int(str(raw).strip())
-        return value if 350 <= value <= 12000 else 3000
+        return value if 350 <= value <= 3000 else 3000
     except (TypeError, ValueError, OverflowError):
         return 3000
 
@@ -226,6 +278,7 @@ class PageParser(HTMLParser):
         super().__init__()
         self.links = []
         self.has_second_page_button = False
+        self.pagination_controls = set()
         self.link_texts = {}
         self.current_link = None
         self.link_parts = []
@@ -253,8 +306,11 @@ class PageParser(HTMLParser):
                 block['parts'].append('\n')
         classes = str(a.get('class') or '').split()
         if (tag == 'a' and 'hz-PaginationLink' in classes
-                and a.get('aria-label') == 'Pagina 2' and a.get('aria-disabled') != 'true'):
-            self.has_second_page_button = True
+                and a.get('aria-disabled') != 'true' and 'disabled' not in a):
+            label = re.fullmatch(r'Pagina ([234])', a.get('aria-label') or '')
+            if label:
+                self.pagination_controls.add(int(label.group(1)))
+                self.has_second_page_button = 2 in self.pagination_controls
         kind = ('description' if 'Description-module-description' in classes else
                 'location' if 'SellerLocationSection-module-locationName' in classes else
                 'apk' if 'QualityMark-module-title' in classes else None)
@@ -1275,7 +1331,7 @@ def prune_superseded_search_reviews(previous, live_facts):
                 or not approved_listing_brand(url)):
             continue
         kind, price = fact.get('price_type'), fact.get('price')
-        if (fact.get('reserved') or fact.get('seller_type') == 'handelaar'
+        if (fact.get('reserved') or fact.get('unavailable') or fact.get('seller_type') == 'handelaar'
                 or over_purchase_mileage_limit(fact)
                 or kind in ('MIN_BID', 'FAST_BID', 'ON_REQUEST', 'SEE_DESCRIPTION')
                 or obvious_nonrunning_search_card(fact)
@@ -2198,7 +2254,7 @@ def detail_research_category(url, facts):
     """Purchase intent and research intent must never share a price assumption."""
     row = facts.get(url) if isinstance(facts, dict) else None
     fact = row if isinstance(row, dict) else {}
-    if fact.get('reserved') or obvious_nonrunning_search_card(fact):
+    if fact.get('reserved') or fact.get('unavailable') or obvious_nonrunning_search_card(fact):
         return 'clear_risk'
     if over_purchase_mileage_limit(fact):
         return 'reference'
@@ -3116,6 +3172,7 @@ def main():
         if link not in market_gap_rank_cache:
             market_gap_rank_cache[link] = search_card_market_gap_rank(link, fact, card_text)
         return market_gap_rank_cache[link]
+    withdrawn_ids = set()
     blocked_phase = 'cooldown' if run_blocked else None
     blocked_http_status = None
     for query_index, term in enumerate(selected_queries):
@@ -3131,7 +3188,8 @@ def main():
             second_page_ids = set()
             second_page_fetched = False
             if query_index in selected_second_pages:
-                next_url = second_search_page_url(term, page)
+                followup = private_followup_page(term, page, metric_history)
+                depth, next_url = followup or (2, second_search_page_url(term, page))
                 if next_url:
                     time.sleep(REQUEST_DELAY_SECONDS)
                     search_requests += 1
@@ -3164,7 +3222,11 @@ def main():
             skipped_on_page = 0
             structured_search_prices = search_structured_prices(page)
             facts = search_page_records(page.scripts)
-            live_search_facts.update(facts)
+            for observed, record in facts.items():
+                if record.get('unavailable') or record.get('reserved'):
+                    withdrawn_ids.add(listing_id(observed))
+                if listing_id(observed) not in withdrawn_ids or record.get('unavailable') or record.get('reserved'):
+                    live_search_facts[observed] = record
             # The same listing often appears in several searches. Do NOT let a
             # later query's duplicate JSON overwrite the first accepted live
             # price type, seller or search-card hint.
@@ -3192,7 +3254,7 @@ def main():
                         price_diagnostics['anchor_only'] += 1
                     signals = search_card_signals(card_text)
                     fact = facts.get(link, {})
-                    if fact.get('reserved'):
+                    if listing_id(link) in withdrawn_ids:
                         continue
                     if fact:
                         # Bids are not asking prices. A partial FIXED-price
@@ -3401,6 +3463,7 @@ def main():
                                    'over_budget_skipped': skipped_on_page}
             if second_page_fetched:
                 query_metrics[term].update({
+                    'followup_page': depth,
                     'second_page_unique_listing_cards': len(second_page_ids),
                     'second_page_unseen_affordable_cards': second_page_new_affordable})
             print(f'{term}: HTTP {status}; {new} nieuwe mogelijke links', flush=True)
@@ -3433,6 +3496,15 @@ def main():
     pending = prune_stale_pending(pending, live_search_facts, card_priorities)
     pending_superseded = pending_before_live_prune - len(pending)
     merge_pending_search_state(pending, search_facts, card_priorities)
+    # A sold car from an earlier queue or duplicate slug must not re-enter.
+    if withdrawn_ids:
+        pending = {u: r for u, r in pending.items() if listing_id(u) not in withdrawn_ids}
+        search_groups = [[u for u in group if listing_id(u) not in withdrawn_ids]
+                         for group in search_groups]
+        for u in list(search_facts):
+            if listing_id(u) in withdrawn_ids:
+                search_facts.pop(u)
+                card_review_candidates.pop(u, None)
     pending_by_brand = {}
     for url in pending:
         pending_by_brand.setdefault(urlparse(url).path.split('/')[3], []).append(url)
@@ -3551,6 +3623,7 @@ def main():
         detail_links, search_groups, last_checked, cooldown, time.time(),
         search_facts, delivered_to_pro, detail_budget, cached_urls=cached_urls,
         priorities=card_priorities, purchase_share=purchase_share)
+    detail_links = [u for u in detail_links if listing_id(u) not in withdrawn_ids]
     # Report the actual final plan, not the pre-prioritization mix.
     for category in ('affordable_fixed', 'unverified_price_hint', 'bid_or_request',
                      'reference', 'unknown', 'clear_risk'):
@@ -3599,7 +3672,7 @@ def main():
     rejected_old = 0
     comparison_only = []
     attempted_detail_requests = 0
-    invalidated_urls = set()
+    invalidated_urls = {u for u in live_search_facts if listing_id(u) in withdrawn_ids}
     for link in detail_links:
         if run_blocked or global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
             break
@@ -4037,6 +4110,10 @@ def main():
         search_cards_missing_unknown_type)
     write_json_state(STATUS, {
         'checked_at': datetime.now(timezone.utc).isoformat(),
+        'scan_started_at': run_now.isoformat(),
+        'withdrawn_on_search': len(withdrawn_ids),
+        'deeper_pages': sum(m.get('followup_page', 2) > 2 for m in query_metrics.values()),
+        'private_model_pages': sum(t in PRIVATE_MODEL_SEARCHES for t in query_metrics),
         'status': ('stopped_by_marktplaats_restriction' if run_blocked else
                    'idle_no_requests' if not (search_requests or attempted_detail_requests) else
                    'candidates_found' if results else
