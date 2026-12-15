@@ -138,9 +138,18 @@ def acquisition_plan(queries, previous, protected, scan_slot):
         choices = list(PRIVATE_BRAND_SEARCHES)
         for index, (brand, models) in enumerate(PRIVATE_MODELS.items()):
             choices.append(f'particulier {brand} {models[(scan_slot+index) % len(models)]}')
+        # Year cohorts yielded many more affordable cars than generic model
+        # searches in the private live pilot. Use only remaining free slots.
+        for shift in (0, len(PRIVATE_SEARCH_YEARS) // 2):
+            for index, term in enumerate(PRIVATE_BRAND_SEARCHES):
+                year = PRIVATE_SEARCH_YEARS[(scan_slot+index+shift) % len(PRIVATE_SEARCH_YEARS)]
+                choices.append(f'{term} {year}')
         slots = [i for i, term in enumerate(plan) if term not in protected
                  and term not in PRIVATE_SEARCH_URLS]
-        for i, term in zip(slots[8:], (t for t in choices if t not in plan)):
+        # Protected comparison queries count toward eight ordinary searches.
+        capacity = max(0, sum(q not in PRIVATE_SEARCH_URLS for q in plan) - 8)
+        offset = max(0, len(slots) - capacity)
+        for i, term in zip(slots[offset:], (t for t in choices if t not in plan)):
             plan[i] = term
         return plan
     plan = private_discovery_search_plan(queries, previous, protected, scan_slot)
@@ -3020,9 +3029,14 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
     checked_ids = {listing_id(url) for url in history}
     def purchase_rank(url):
         fact = facts[url]
+        year, km, warnings = search_card_vehicle_hints(fact)
+        # Within each freshness/seller/price tier prefer evidence that allows
+        # a mileage decision and market comparison. Missing data can still
+        # be recovered from a detail page when there is spare capacity.
         return (seller_evidence(fact)['seller_type'] != 'particulier',
                 detail_research_category(url, facts) != 'affordable_fixed',
-                listing_id(url) in checked_ids)
+                listing_id(url) in checked_ids,
+                bool(warnings), not km, not year)
     best.sort(key=purchase_rank)
     # During poor private yield, reallocate existing slots only. Keep at
     # least a tenth of the budget for reference/recheck research.
