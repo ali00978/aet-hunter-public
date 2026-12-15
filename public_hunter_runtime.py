@@ -342,6 +342,34 @@ def delivery_report(candidates, status, receipts):
     missing = sum(n not in ("stored", "failed", "not_required", "replay") for n in notices)
     print("marktplaats: ontvangstbewijzen=" + str(len(receipts)) +
           ", melding_onbekend=" + str(missing), flush=True)
+    # AET Pro sends to at most ten registered devices per stored notice.
+    # Do not log endpoints, errors or untrusted receipt fields in public CI.
+    accepted = rejected = no_devices = unverified = 0
+    for receipt in receipts:
+        if receipt.get("notification") != "stored":
+            continue
+        push = receipt.get("push")
+        if (not isinstance(push, dict)
+                or not all(type(push.get(k)) is int and 0 <= push[k] <= 10
+                           for k in ("sent", "failed"))
+                or push["sent"] + push["failed"] > 10):
+            unverified += 1
+            continue
+        accepted += push["sent"]
+        rejected += push["failed"]
+        no_devices += int(push["sent"] + push["failed"] == 0)
+    print("marktplaats: pushprovider_geaccepteerd=" + str(accepted)
+          + ", push_mislukt=" + str(rejected)
+          + ", zonder_toestellen=" + str(no_devices)
+          + ", pushbewijs_onbekend=" + str(unverified + missing), flush=True)
+    if rejected or no_devices or unverified:
+        summary = ("Pushberichten controleren. Mislukt=" + str(rejected)
+                   + ", zonder geregistreerd toestel=" + str(no_devices)
+                   + ", geen geldig providerbewijs=" + str(unverified))
+        if os.getenv("AET_HUNTER_PLATFORM") == "marktplaats":
+            print("::warning title=Hunter push controleren::" + summary, flush=True)
+        else:
+            print(summary, flush=True)
     priced = sum(c.get("price_type") == "advertised_fixed" for c in candidates)
     if (priced < 50 or failed or (missing and candidates)
             or status.get("scan_health") != "ok"):

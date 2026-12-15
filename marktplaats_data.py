@@ -5,7 +5,7 @@ import math
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin
 
-BUSINESS_NAME = re.compile(r"(?i)(?:handels?onderneming|handelsbedrijf|trading|\bgarage\b|\.\s*(?:com|nl|be)\b|autobedrijf|autohandel|automotive|autoservice|garagebedrijf|occasion|car\s*service|(?:^|\W)auto(?:['’]?s)?(?:\W|$)|cars(?:\W|$)|carcenter|carcentre|(?:^|\W)b\.?v\.?(?:\W|$))")
+BUSINESS_NAME = re.compile(r"(?i)(?:handels?onderneming|handelsbedrijf|trading|\bgarage\b|\.\s*(?:com|nl|be)\b|autobedrijf|autohandel|automotive|autoservice|garagebedrijf|occasion|\bcar[\s-]*(?:store|service|trading|sales|center|centre|shop|dealer)\b|(?:^|\W)auto(?:['’]?s)?(?:\W|$)|cars(?:\W|$)|carcenter|carcentre|(?:^|\W)b\.?v\.?(?:\W|$))")
 
 
 def parse_mileage(value):
@@ -120,6 +120,18 @@ def seller_evidence(item):
         reasons.append('Zakelijke verkooptekst')
     if re.search(r'(?i)(?:door|via|uit)\s+inruil\s+verkregen|inruilauto\s+voor\s+(?:de\s+)?handel', description):
         reasons.append('Inruilvoorraad volgens verkooptekst')
+    # Consumer accounts occasionally advertise dealership inventory. Require
+    # multiple independent signals so a private trade-in or service history
+    # by itself does not exclude a seller.
+    commercial = (
+        r'\b(?:wij zijn|we zijn|onze showroom is)\s+(?:uitsluitend |alleen )?(?:op afspraak )?geopend\b',
+        r'\b(?:onze showroom|onze openingstijden|onze vestiging|onze werkplaats)\b',
+        r'\binruil (?:bij [\w .&-]{2,45} )?(?:is )?(?:altijd )?mogelijk\b',
+        r'\b(?:typefouten|prijsafwijkingen|prijswijzigingen|zetfouten)\b[^\n]{0,80}\bvoorbehouden\b',
+        r'\b(?:afleverpakketten|wij bieden financiering|onze afleverpakketten)\b',
+    )
+    if sum(bool(re.search(pattern, description, re.I)) for pattern in commercial) >= 2:
+        reasons.append('Meerdere bedrijfssignalen in advertentietekst')
     kind = 'handelaar' if reasons else 'particulier' if explicit.intersection(private) else 'onbekend'
     return {'seller_type': kind, 'seller_classification_reasons': reasons or ['Particulier volgens advertentiegegevens' if kind == 'particulier' else 'Verkoperstype niet vastgesteld'],
             'seller_type_verified': False, 'seller_type_source': 'platform_en_verkopersnaam'}
