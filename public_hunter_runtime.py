@@ -51,7 +51,7 @@ def receiver_marktplaats_limit(endpoint, opener=None):
     health = "https://" + EXPECTED_HOST + "/api/health"
     opener = opener or build_opener(NoRedirects())
     try:
-        request = Request(health, headers={"Accept": "application/json"},
+        request = Request(health, headers={"Accept": "application/json", "User-Agent":"AET-Hunter/1"},
                           method="GET")
         with opener.open(request, timeout=7) as response:
             raw = response.read(4097)
@@ -538,6 +538,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
         # delivery history survived between the scheduled scans.
         print(platform + ": eerder_bevestigd_in_historie=" +
               str(checkpoint_history_count(checkpoint, platform)), flush=True)
+        rechecks = []
         broader_mp_feed = None
         previous_mp_signatures = None
         mp_limit = 30
@@ -553,6 +554,8 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             print("marktplaats: ontvangercapaciteit_per_batch=" + str(mp_limit),
                   ", doel_nieuwe_autos=50-100", flush=True)
             previously_sent = delivered_ids(checkpoint)
+            if mp_limit == 100 and not partial:
+                rechecks = hunter_feed.previously_seen_rechecks(previously_sent, status, now)
             print("marktplaats: historisch_ontvangen_ids=" +
                   str(len(previously_sent)), flush=True)
             broader_mp_feed = hunter_feed.build(
@@ -649,6 +652,13 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
         receipts = []
         total_sent = 0
         for index, chunk in enumerate(chunks):
+            observations = rechecks if index == 0 else []
+            # Fit secondary evidence into the same authenticated request.
+            # Never let it displace new vehicles or exceed the receiver limit.
+            if observations:
+                projected = json.dumps([chunk, observations], ensure_ascii=False).encode("utf-8")
+                if len(projected) > 1650000:
+                    observations = []
             batch = dict(scoped)
             batch["candidates"] = chunk
             batch["count"] = len(chunk)
@@ -657,17 +667,19 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 "facebook": len(chunk) if platform == "facebook" else 0,
             }
             batch["revision"] = hashlib.sha256(json.dumps(
-                sorted((car["id"], car["content_hash"]) for car in chunk),
+                sorted((car["id"], car["content_hash"]) for car in chunk + observations),
                 separators=(",", ":")).encode("utf-8")).hexdigest()
             # Associate the scan ID with the actual candidate set, NOT its
             # ordinal slot. After partial success a tail batch may become
             # chunk zero on retry. Reusing the old chunk-zero ID could make
             # the receiver silently treat those unsent cars as duplicates.
-            chunk_id = (stable_marktplaats_batch_run_id(run_id, chunk)
+            chunk_id = (stable_marktplaats_batch_run_id(run_id, chunk + observations)
                         if platform == "marktplaats" else run_id)
             package = hunter_sync.envelope(
                 source, chunk_id, attempt, now=now,
                 combined=batch, source_status=status)
+            if observations:
+                package["rechecks"] = observations
             # Never log raw URLs, offers, credentials or Worker responses.
             answer = hunter_sync.send(package, endpoint, token)
             if answer.get("received") is not True:
@@ -675,6 +687,11 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             acknowledge(root, platform,
                         {car["id"]: signatures[car["id"]] for car in chunk},
                         persist)
+            if observations:
+                count = answer.get("refreshed")
+                refreshed = str(count) if type(count) is int and 0 <= count <= len(observations) else "onbekend"
+                print("marktplaats: hercontroles_aangeboden=" + str(len(observations))
+                      + ", hercontroles_verwerkt=" + refreshed, flush=True)
             receipts.append(answer)
             total_sent += len(chunk)
         if platform == "marktplaats":

@@ -544,3 +544,47 @@ class PurchaseExportTests(unittest.TestCase):
         self.assertEqual(output['deal_class'],'onderzoek')
         self.assertEqual(output['comparable_urls'],[URL.replace('m123','m124')])
         self.assertGreater(output['trade_estimate']['net_eur'],500)
+
+    def test_financial_strength_and_travel_approval_are_independent(self):
+        from hunter_pro_export import candidate
+        now = datetime.now(timezone.utc)
+        record=dict(url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+            year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
+            description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
+            market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
+                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen',
+                comparable_urls=[URL.replace('m123','m'+str(i)) for i in range(201,207)]))
+        def evaluate(**fields):
+            return candidate(select_potential_candidates([{**record,**fields}],[],now=now)[0])
+        self.assertEqual(evaluate()['financial_tier'],'uitstekend')
+        self.assertEqual(evaluate()['deal_class'],'onderzoek')
+        self.assertEqual(evaluate(driving_minutes_from_almere=90)['deal_class'],'uitstekend')
+        self.assertEqual(evaluate(description='Kort.')['financial_tier'],'onderzoek')
+        self.assertEqual(evaluate(not_rechecked_this_run=True)['financial_tier'],'onderzoek')
+
+    def test_rechecks_are_fresh_unique_previously_acknowledged_fixed_details_only(self):
+        import hunter_feed
+        from unittest.mock import patch
+        now = datetime.now(timezone.utc)
+        start = (now-timedelta(minutes=17)).isoformat()
+        earlier = (now-timedelta(hours=2)).isoformat()
+        status=dict(scan_health='ok',scan_started_at=start,checked_at=now.isoformat())
+        def car(i,**fields):
+            return {**dict(url=URL.replace('m123','m'+str(i)),source='marktplaats',price_type='FIXED',
+              price=1250,title='Opel Corsa 2011',year=2011,mileage_km=130000,seller_type='particulier',
+              seller_name='Test Persoon',description_source='pagina_tekst',
+              description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat()),**fields}
+        rows=[car(301,price_history=[dict(checked_at=earlier,price_eur=1400)]),car(302),
+              car(303,checked_at=earlier),car(304,seller_type="handelaar"),car(305,price_type="MIN_BID"),
+              car(306,not_rechecked_this_run=True),car(307,reserved=True),car(308,price=3100),
+              car(309,source="marktplaats_search_card"),car(310,mileage_km=330001)]
+        known={'marktplaats:m'+str(i) for i in range(301,311) if i!=302}
+        with patch.object(hunter_feed,"_json",return_value=rows):
+            safe=hunter_feed.previously_seen_rechecks(known,status,now)
+            self.assertEqual([x['id'] for x in safe],['marktplaats:m301'])
+            self.assertEqual(safe[0]['price_history'][0]['price_eur'],1400)
+            self.assertNotIn("seller_name",safe[0])
+            self.assertNotIn("description",safe[0])
+            self.assertEqual(hunter_feed.previously_seen_rechecks(known,{**status,"scan_health":"blocked"},now),[])
+        with patch.object(hunter_feed,"_json",return_value=[car(i) for i in range(301,311)]):
+            self.assertEqual(len(hunter_feed.previously_seen_rechecks(known,status,now)),8)
