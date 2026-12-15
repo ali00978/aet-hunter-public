@@ -54,7 +54,7 @@ def _profit_evidence(row, comparison, price):
     # An additional percentage floor was never part of the purchase budget.
     # Conservative resale haircut and all estimated costs remain unchanged.
     target = minimum_profit()
-    margin = round(conservative_resale - price - derived_costs)
+    margin = round(conservative_resale - price - derived_costs, 2)
     # Research offers may never exceed the owner's EUR 3000 purchase budget.
     buy_limit = min(3000, max(0, round(conservative_resale - derived_costs - target)))
     return {'net_eur': margin, 'target_eur': round(target),
@@ -217,13 +217,17 @@ def _candidate(row, now, max_price, diagnostics=None):
             -max(0,min(100,score)), -stamp.timestamp())
     # Financial tier is separate from route and availability checks.
     tier_label = 'onderzoek'
-    if (evidence and evidence['net_eur'] >= evidence['target_eur'] and
+    if (_amount(travel) and 0 < travel <= 90 and evidence and evidence['net_eur'] >= evidence['target_eur'] and
             enough_details and seller == 'particulier' and category == 'vaste_prijs'):
         tier_label = 'uitstekend' if strong else 'mogelijk'
-    if not _amount(travel):
+    if not _amount(travel) or not travel:
         notes.append('Reistijd vanuit Almere onbekend. Controleer maximaal 90 minuten voor inkoop.')
     if diagnostics is not None:
         diagnostics['eligible'] = diagnostics.get('eligible', 0) + 1
+    # Rank approved routes ahead of unconfirmed journeys at the same margin.
+    preferred = ident.get('brand') in ('volkswagen', 'opel', 'peugeot', 'renault', 'toyota')
+    rank = (*rank[:3],
+            0 if preferred else 1, *rank[3:])
     return {**row, 'seller_type':seller, 'potential_category':category,
             'potential_category_label':CATEGORIES[category],
             'potential_display_price':price_label, 'potential_notes':notes,
@@ -332,6 +336,7 @@ def select_potential_candidates(research, search_cards, max_price=3000, limit=30
     selected.sort(key=lambda row: (
         0 if row['potential_fixed_asking_price'] else
         1 if row['potential_category'] == 'zoekkaart' else 2,
+        {'uitstekend':0, 'mogelijk':1, 'onderzoek':2}[row['deal_class']],
         row['potential_sort']))
     if diagnostics is not None:
         diagnostics['unique_after_filter'] = len(unique)

@@ -329,6 +329,7 @@ def delivery_report(candidates, status, receipts):
           ", route_onbekend=" + str(sum(c.get("driving_minutes_from_almere") is None
                                          for c in candidates)), flush=True)
     for field in ("withdrawn_on_search", "deeper_pages", "private_model_pages",
+                  "private_new_affordable", "generic_new_affordable",
                   "unseen_affordable_private_search_cards"):
         n = status.get(field)
         if type(n) is int and 0 <= n <= 20000:
@@ -338,11 +339,17 @@ def delivery_report(candidates, status, receipts):
     failed = sum(n == "failed" for n in notices)
     print("marktplaats: appmeldingen_opgeslagen=" + str(confirmed) +
           ", melding_mislukt=" + str(failed) + ", push_ontvangst=onbekend", flush=True)
-    if len(candidates) < 50 or failed or status.get("scan_health") != "ok":
+    missing = sum(n not in ("stored", "failed", "not_required", "replay") for n in notices)
+    print("marktplaats: ontvangstbewijzen=" + str(len(receipts)) +
+          ", melding_onbekend=" + str(missing), flush=True)
+    priced = sum(c.get("price_type") == "advertised_fixed" for c in candidates)
+    if (priced < 50 or failed or (missing and candidates)
+            or status.get("scan_health") != "ok"):
+
         # GitHub annotation only in the live job, never in offline test output.
         message = ("Marktplaats: " + str(len(candidates)) +
                    " nieuwe bevestigde overdrachten, doel 50-100. Meldingsfouten: " + str(failed)
-                   + ". Deelscan: " + str(status.get("scan_health") == "partial_errors"))
+                   + ". Vaste prijzen: " + str(priced) + ". Melding onbekend: " + str(missing) + ". Deelscan: " + str(status.get("scan_health") == "partial_errors"))
         if os.getenv("AET_HUNTER_PLATFORM") == "marktplaats":
             print("::warning title=Hunter opbrengst controleren::" + message, flush=True)
         else:

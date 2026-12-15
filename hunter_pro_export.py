@@ -142,6 +142,15 @@ def candidate(row,archive=False):
         if isinstance(h, dict) and amount(h.get("price_eur")) and h["price_eur"] <= 12000
         and date(h.get("checked_at")) and datetime.fromisoformat(date(h["checked_at"])) < datetime.fromisoformat(checked)
     ]
+    refs = compar.get("comparable_urls")
+    links = {}
+    if credible and isinstance(refs, list):
+        for ref in refs[:12]:
+            target = canonical(ref)
+            if (target and target[0] != id_ and target[1].split("/")[5] == url.split("/")[5]
+                    and len(links) < min(6, sample)):
+                links[target[0]] = target[1]
+    result["comparable_urls"] = list(links.values())
     evidence = row.get("trade_estimate")
     if (fixed and credible and isinstance(evidence, dict) and not archive
             and not row.get("not_rechecked_this_run")
@@ -152,6 +161,7 @@ def candidate(row,archive=False):
         result["trade_estimate"] = {"resale_eur":sale, "costs_eur":costs,
             "target_eur":goal, "net_eur":net, "max_buy_eur":min(3000,max(0,sale-costs-goal))}
         if (net >= goal and seller == "particulier" and km and year
+                and result["driving_minutes_from_almere"] is not None
                 and row.get("potential_category") == "vaste_prijs"
                 and row.get("deal_class") in ("uitstekend", "mogelijk")):
             result["deal_class"] = ("uitstekend" if row["deal_class"] == "uitstekend"

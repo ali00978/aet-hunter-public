@@ -14,10 +14,10 @@ from pathlib import Path
 from car_triage import assess, extra_checks, deal_watchlist as base_deal_watchlist
 from seller_filter import seller_priority as base_seller_priority
 from marktplaats_market import market_comparison, quality_gate, listing_id, minimum_profit, identity as market_identity
-from marktplaats_data import seller_evidence, photo_urls, public_listing_config, search_page_records, vehicle_facts, parse_mileage, price_from_cents
+from marktplaats_data import seller_evidence, photo_urls, public_listing_config, search_page_records, vehicle_facts, parse_mileage, price_from_cents, price_currency_ok
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 BASE = 'https://www.marktplaats.nl'
 # Only the 16 approved makes. No Volvo, Alfa Romeo or other brands.
@@ -122,6 +122,52 @@ def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
     for index, term in zip(reversed(replaceable[:len(additions)]), additions):
         queries[index] = term
     return queries
+
+
+def acquisition_plan(queries, previous, protected, scan_slot):
+    """Cover private cars even with no history, and vary repeated dry searches.
+
+    Use the same search budget. A single recoverable detail error should not
+    turn the entire next scan into generic parts and services searches.
+    """
+    from hunter_sync import usable_partial_scan
+    if not previous or usable_partial_scan(previous):
+        # No delivery result is invented for new or partially completed scans.
+        # Start with one private model and one category per preferred make.
+        plan = list(queries)
+        choices = list(PRIVATE_BRAND_SEARCHES)
+        for index, (brand, models) in enumerate(PRIVATE_MODELS.items()):
+            choices.append(f'particulier {brand} {models[(scan_slot+index) % len(models)]}')
+        slots = [i for i, term in enumerate(plan) if term not in protected
+                 and term not in PRIVATE_SEARCH_URLS]
+        for i, term in zip(slots[8:], (t for t in choices if t not in plan)):
+            plan[i] = term
+        return plan
+    plan = private_discovery_search_plan(queries, previous, protected, scan_slot)
+    if not any(term in PRIVATE_SEARCH_URLS for term in plan):
+        return plan
+    # Delayed cron runs can repeatedly select the same year pair (stride 4).
+    # Move only repeated dry cohorts, never touch a protected valuation query.
+    history = previous.get('query_metrics_history')
+    recent = history[-7:] if isinstance(history, list) else []
+    latest = previous.get('query_metrics')
+    if not isinstance(latest, dict):
+        latest = recent[-1] if recent and isinstance(recent[-1], dict) else {}
+    def last_seen(query):
+        return max((i for i, row in enumerate(recent)
+                    if isinstance(row, dict) and query in row), default=-1)
+    for i, term in enumerate(plan):
+        if term not in PRIVATE_YEAR_SEARCHES or term in protected:
+            continue
+        result = _valid_fresh_query_counts(latest.get(term))
+        if not result or result[2] > 1:
+            continue
+        prefix = term.rsplit(' ', 1)[0]
+        unused = [f'{prefix} {y}' for y in PRIVATE_SEARCH_YEARS
+                  if f'{prefix} {y}' not in plan and f'{prefix} {y}' not in latest]
+        if unused:
+            plan[i] = min(unused, key=lambda q:(last_seen(q), (int(q[-4:])-scan_slot) % 8))
+    return plan
 
 
 def public_search_url(term):
@@ -1088,6 +1134,16 @@ def select_second_page_queries(queries, metric_history, page_limit=None):
     exploit = min(len(scores), max(1, int(page_limit * .7)))
     chosen = {i for score, i in sorted(scores, key=lambda x: (-x[0], x[1]))[:exploit]
               if score > 0}
+    # Prioritize actual car-category controls over generic results which
+    # often contain parts. Preserve an exploratory slot outside these brands.
+    explore = [i for i, term in enumerate(queries) if term in PRIVATE_SEARCH_URLS]
+    def unused_depth(i):
+        samples = [m.get(queries[i]) for m in history if isinstance(m, dict)]
+        return sum(isinstance(m, dict) and 'followup_page' in m for m in samples)
+    for i in sorted(explore, key=unused_depth):
+        if len(chosen) >= page_limit - 1:
+            break
+        chosen.add(i)
     # The normal spaced schedule remains the fallback until enough observed data exists.
     for i in range(0, len(queries), 3):
         if len(chosen) >= page_limit:
@@ -1513,6 +1569,16 @@ def backlog_search_plan(queries, pending, last_checked, cooldown, now, previous,
     return queries
 
 
+class MarketplaceRedirects(HTTPRedirectHandler):
+    """An approved initial URL must not redirect the scanner to a third party."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        dest = urlparse(newurl)
+        if (dest.scheme != 'https' or dest.netloc not in ('www.marktplaats.nl', 'marktplaats.nl')
+                or not dest.path.startswith(('/q/', '/l/auto-s/', '/v/auto-s/'))):
+            raise HTTPError(req.full_url, 403, 'Unapproved redirect', headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch(url):
     # Never follow a persisted or generated link to an unapproved origin.
     try:
@@ -1522,7 +1588,7 @@ def fetch(url):
     except (TypeError, AttributeError) as exc:
         raise ValueError('Invalid public-page URL') from exc
     req = Request(url, headers=HEADERS)
-    with urlopen(req, timeout=20) as response:
+    with build_opener(MarketplaceRedirects()).open(req, timeout=20) as response:
         html = response.read(1_500_000).decode('utf-8', 'replace')
         if re.search(r'<title[^>]*>\s*(?:Access Denied|Just a moment|Attention Required)', html, re.I):
             raise HTTPError(url, 403, 'Access challenge', response.headers, None)
@@ -1800,14 +1866,18 @@ def extract_fields(page, listing_url=None):
         info = config.get('priceInfo')
         valid_price_info = isinstance(info, dict)
         info = info if valid_price_info else {}
-        result['price_type'] = info.get('priceType')
+        result['price_type'] = (info.get('priceType') if price_currency_ok(info)
+                                else 'UNSUPPORTED_CURRENCY')
         cents = price_from_cents(info.get('priceCents'))
         if not valid_price_info or not result['price_type']:
             # JSON-LD amounts without a valid platform price type might be a
             # bid floor or price-on-request; never assert a fixed asking price.
             result['price'] = None
             result['price_source'] = None
-        if result['price_type'] == 'FIXED':
+        if result['price_type'] == 'UNSUPPORTED_CURRENCY':
+            result['price'] = None
+            result['price_source'] = None
+        elif result['price_type'] == 'FIXED':
             if cents is not None:
                 result['price'] = cents
                 result['price_source'] = 'platform_priceInfo'
@@ -3125,7 +3195,7 @@ def main():
     comparison_targets = comparison_search_plan(prior_candidates, previous_status, run_now)
     reference_targets = comparison_reference_targets(prior_candidates, run_now)
     selected_queries = list(dict.fromkeys(list(comparison_targets) + selected_queries))[:SEARCHES_PER_RUN]
-    selected_queries = private_discovery_search_plan(
+    selected_queries = acquisition_plan(
         selected_queries, previous_status, protected=comparison_targets, scan_slot=scan_slot)
     previous_query_history = previous_status.get('comparison_search_history')
     if not isinstance(previous_query_history, dict):
@@ -3181,7 +3251,9 @@ def main():
         url = public_search_url(term)
         try:
             search_requests += 1
-            html, final, status = fetch(url)
+            # The public search page canonicalizes spaces to '+'. Avoid a
+            # second HTTP request for every generic multi-word search.
+            html, final, status = fetch(url.replace('%20', '+'))
             if term in comparison_targets:
                 comparison_search_history[term] = time.time()
             page = parse(html)
@@ -3190,10 +3262,18 @@ def main():
             if query_index in selected_second_pages:
                 followup = private_followup_page(term, page, metric_history)
                 depth, next_url = followup or (2, second_search_page_url(term, page))
-                if next_url:
+                if next_url and time.monotonic() - started + REQUEST_DELAY_SECONDS < MAX_RUN_SECONDS:
                     time.sleep(REQUEST_DELAY_SECONDS)
                     search_requests += 1
-                    more = fetch_optional_search_page(next_url, term in PRIVATE_SEARCH_URLS)
+                    try:
+                        more = fetch_optional_search_page(next_url, term in PRIVATE_SEARCH_URLS)
+                    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+                        if isinstance(exc, HTTPError) and exc.code in (403, 429, 503):
+                            raise
+                        # Do not discard the successful first page on an
+                        # isolated transport failure while fetching a follow-up.
+                        search_errors += 1
+                        more = None
                     if more:
                         # Pagination often repeats sponsored ads from page one.
                         # Only count genuinely additional listing IDs to assess
@@ -3681,10 +3761,24 @@ def main():
         attempted_detail_requests += 1
         try:
             html, final, status = fetch(link)
-            if not normalize_link(final) or listing_id(final) != listing_id(link):
+            if not normalize_link(final) or listing_id(normalize_link(final)) != listing_id(link):
                 invalidated_urls.add(link)
                 continue
-            data = extract_fields(parse(html), listing_url=link)
+            final = normalize_link(final)
+            data = extract_fields(parse(html), listing_url=final)
+            card = search_facts.get(link, {})
+            # Ignore an outdated search slug. Match by ID and never infer
+            # a private seller solely from a search category.
+            if card.get('seller_type') == 'handelaar':
+                data['seller_advertiser_type'] = 'handelaar'
+            elif seller_evidence(data)['seller_type'] == 'onbekend':
+                for field in ('seller_advertiser_type', 'seller_extended_advertiser_type'):
+                    if card.get(field):
+                        data[field] = card[field]
+            if not data.get('location') and isinstance(card.get('location'), str):
+                data['location'] = card['location']
+            if card.get('mileage_km') is not None:
+                data['search_card_mileage_hint_km'] = card['mileage_km']
             if data.get('unavailable'):
                 invalidated_urls.add(link)
                 cooldown[link] = time.time() + 7*86400
@@ -4113,7 +4207,12 @@ def main():
         'scan_started_at': run_now.isoformat(),
         'withdrawn_on_search': len(withdrawn_ids),
         'deeper_pages': sum(m.get('followup_page', 2) > 2 for m in query_metrics.values()),
-        'private_model_pages': sum(t in PRIVATE_MODEL_SEARCHES for t in query_metrics),
+        'private_model_pages': sum(t in PRIVATE_MODEL_SEARCHES and m.get('http_status') == 200
+                                   for t, m in query_metrics.items()),
+        'private_new_affordable': sum(m.get('unseen_affordable_private_cards', 0)
+                                      for t, m in query_metrics.items() if t in PRIVATE_SEARCH_URLS),
+        'generic_new_affordable': sum(m.get('unseen_affordable_private_cards', 0)
+                                      for t, m in query_metrics.items() if t not in PRIVATE_SEARCH_URLS),
         'status': ('stopped_by_marktplaats_restriction' if run_blocked else
                    'idle_no_requests' if not (search_requests or attempted_detail_requests) else
                    'candidates_found' if results else
