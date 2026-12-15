@@ -1651,3 +1651,30 @@ class RecoveryTelemetryTests(unittest.TestCase):
         self.assertIn('::warning',output.getvalue())
         self.assertIn('push_ontvangst=onbekend',output.getvalue())
         self.assertNotIn('private',output.getvalue())
+
+    def test_push_is_an_aggregate_of_valid_stored_receipts_only(self):
+        import io, contextlib
+        output = io.StringIO()
+        receipts = [
+            {"notification":"stored", "push":{"sent":2,"failed":1}},
+            {"notification":"stored", "push":{"sent":0,"failed":0}},
+            {"notification":"stored", "push":{"sent":True,"failed":0}},
+            {"notification":"stored", "push":{"sent":8,"failed":8}},
+            {"notification":"stored", "push":{"sent":"do-not-log","failed":0}},
+            {"notification":"stored", "push":None},
+            {"notification":"replay", "push":{"sent":2,"failed":1}},
+            {"notification":"not_required"}, {"received":True}]
+        with patch.dict('os.environ',{'AET_HUNTER_PLATFORM':'marktplaats'}),contextlib.redirect_stdout(output):
+            runtime.delivery_report([], {"scan_health":"ok"}, receipts)
+        line = output.getvalue()
+        self.assertIn("pushprovider_geaccepteerd=2, push_mislukt=1, zonder_toestellen=1, pushbewijs_onbekend=5", line)
+        self.assertIn("::warning title=Hunter push controleren", line)
+        self.assertIn("push_ontvangst=onbekend", line)
+        self.assertNotIn("do-not-log", line)
+
+    def test_no_push_warning_when_no_notification_was_due(self):
+        import io, contextlib
+        output = io.StringIO()
+        with patch.dict('os.environ',{'AET_HUNTER_PLATFORM':'marktplaats'}),contextlib.redirect_stdout(output):
+            runtime.delivery_report([], {"scan_health":"ok"}, [{"notification":"not_required"}])
+        self.assertNotIn("Hunter push controleren", output.getvalue())

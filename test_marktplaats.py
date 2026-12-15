@@ -1177,3 +1177,18 @@ class FocusedAcquisitionTests(unittest.TestCase):
             with self.assertRaises(HTTPError):
                 redirect(Request(URL),None,302,'',{},dest)
         self.assertEqual(redirect(Request(URL),None,301,'',{},OTHER).full_url,OTHER)
+
+class PublicSellerEvidenceTests(unittest.TestCase):
+    def test_consumer_account_with_independent_dealer_signals(self):
+        from marktplaats_data import seller_evidence
+        for fields in ({"seller_name":"Car Store Voorbeeld"},
+                       {"seller_name":"CarSales Test"},
+                       {"description":"Wij zijn uitsluitend op afspraak geopend. Inruil bij Voorbeeld is mogelijk."},
+                       {"description":"Inruil mogelijk. Typefouten en eventuele wijzigingen voorbehouden."}):
+            self.assertEqual(seller_evidence({"seller_platform_type":"CONSUMER",**fields})["seller_type"],"handelaar")
+
+    def test_trade_in_or_reference_to_seller_garage_alone_is_insufficient(self):
+        from marktplaats_data import seller_evidence
+        for description in ("Inruil mogelijk voor een andere auto.", "Onderhouden bij Car Store. Bonnen aanwezig.",
+                            "Wij zijn de tweede eigenaar. Auto is goed onderhouden."):
+            self.assertEqual(seller_evidence({"seller_platform_type":"CONSUMER","description":description})["seller_type"],"particulier")
