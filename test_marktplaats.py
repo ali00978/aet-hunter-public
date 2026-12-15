@@ -1134,3 +1134,46 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         self.assertEqual(scanner.configured_max_buy_price('11999'),3000)
         with patch.dict(os.environ, {'MARKTPLAATS_MIN_PROFIT_EUR':'250'}):
             self.assertEqual(minimum_profit(),500)
+
+class FocusedAcquisitionTests(unittest.TestCase):
+    def test_cold_and_partial_scans_keep_bounded_private_coverage(self):
+        queries = ['q'+str(i) for i in range(28)]
+        for previous in ({}, dict(scan_health='partial_errors', blocked_this_run=False,
+                global_backoff_active=False, search_pages_requested=20, detail_pages_attempted=50,
+                requests_attempted_total=70, search_errors=0, detail_errors=1, candidate_count=5)):
+            plan = scanner.acquisition_plan(queries, previous, queries[-2:], 4)
+            self.assertEqual(len(set(plan)), 28)
+            self.assertEqual(plan[-2:], queries[-2:])
+            self.assertTrue(scanner.PRIVATE_BRAND_SEARCHES.keys() <= set(plan))
+            self.assertEqual(len(scanner.PRIVATE_MODEL_SEARCHES.keys() & set(plan)), 5)
+            followups = scanner.select_second_page_queries(plan, [])
+            self.assertEqual(len(followups),10)
+            self.assertGreaterEqual(sum(plan[i] in scanner.PRIVATE_SEARCH_URLS for i in followups),9)
+        self.assertEqual(scanner.acquisition_plan(queries, {'blocked_this_run':True}, [], 1),queries)
+
+    def test_intermittent_starts_do_not_repeat_dry_years(self):
+        queries = ['q'+str(i) for i in range(28)]
+        status = dict(scan_health='ok', detail_pages_attempted=57, fixed_private_candidates=18,
+                      new_deliveries_acknowledged=4)
+        years = set(scanner.acquisition_plan(queries,status,[],0)) & scanner.PRIVATE_YEAR_SEARCHES.keys()
+        status['query_metrics'] = {k:dict(http_status=200,unique_cards_seen=30,
+              affordable_private_cards=3,unseen_affordable_private_cards=0) for k in years}
+        self.assertTrue(years.isdisjoint(scanner.acquisition_plan(queries,status,[],4)))
+
+    def test_foreign_currency_and_withdrawals_survive_page_join(self):
+        row = dict(vipUrl=URL, priceInfo=dict(priceType='FIXED',priceCents=120000,currencyCode='USD'))
+        def data(rows):
+            return json.dumps({'props':{'pageProps':{'searchRequestAndResponse':{'listings':rows}}}})
+        self.assertIsNone(scanner.search_page_records([data([row])])[URL]['price'])
+        self.assertTrue(scanner.search_page_records([data([{**row,'isSold':True}]),data([row])])[URL]['unavailable'])
+        cfg = {'listing':{'itemId':'m123','priceInfo':row['priceInfo']}}
+        html = page(vehicle())+'<script>window.__CONFIG__ = '+json.dumps(cfg)+'</script>'
+        self.assertIsNone(scanner.extract_fields(scanner.parse(html),URL)['price'])
+
+    def test_only_marketplace_listing_redirects(self):
+        from urllib.request import Request
+        redirect = scanner.MarketplaceRedirects().redirect_request
+        for dest in ['https://example.org/',scanner.BASE+'/account/login.html','http://www.marktplaats.nl/q/test/']:
+            with self.assertRaises(HTTPError):
+                redirect(Request(URL),None,302,'',{},dest)
+        self.assertEqual(redirect(Request(URL),None,301,'',{},OTHER).full_url,OTHER)

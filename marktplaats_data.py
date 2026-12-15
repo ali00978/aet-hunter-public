@@ -77,6 +77,12 @@ def vehicle_facts(item):
     return {'mileage_km': km, 'year_detected': year, 'vehicle_data_warnings': warnings}
 
 
+def price_currency_ok(info):
+    # Marktplaats EUR is implicit unless an explicit currency contradicts it.
+    return all(str(info.get(key) or 'EUR').strip().upper() in ('EUR', '€')
+               for key in ('currency', 'currencyCode', 'priceCurrency'))
+
+
 def price_from_cents(cents):
     """Only turn unambiguous public priceCents into euros, never a bid into an ask."""
     if isinstance(cents, str):
@@ -184,7 +190,7 @@ def search_page_records(scripts):
             seller = seller if isinstance(seller, dict) else {}
             info = row.get('priceInfo')
             info = info if isinstance(info, dict) else {}
-            cents = info.get('priceCents')
+            cents = info.get('priceCents') if price_currency_ok(info) else None
             raw_attributes = row.get('attributes')
             raw_attributes = raw_attributes if isinstance(raw_attributes, list) else []
             # Optional public attributes are not always well formed. Ignore
@@ -206,7 +212,7 @@ def search_page_records(scripts):
                       'seller_extended_advertiser_type': extended_advertiser,
                       'location': (row['location'].get('cityName')
                                    if isinstance(row.get('location'), dict) else None),
-                      'price_type': info.get('priceType'),
+                      'price_type': info.get('priceType') if price_currency_ok(info) else 'UNSUPPORTED_CURRENCY',
                       'reserved': row.get('reserved') is True or row.get('isReserved') is True,
                       'unavailable': any(row.get(k) is True for k in ('isSold', 'isExpired', 'isDeleted')),
                       'price': euros if info.get('priceType') == 'FIXED' else None,
@@ -214,5 +220,9 @@ def search_page_records(scripts):
                       'year': attrs.get('constructionYear'), 'mileage_km': attrs.get('mileage'),
                       'image_urls': photo_urls([p.get('extraExtraLargeUrl') or p.get('largeUrl') for p in pictures if isinstance(p,dict)] or image_urls)}
             record.update(seller_evidence(record))
+            previous = records.get(url, {})
+            if previous.get('reserved') or previous.get('unavailable'):
+                # A sponsored repeat cannot undo a withdrawal on the same page.
+                continue
             records[url] = record
     return records

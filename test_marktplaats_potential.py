@@ -527,3 +527,20 @@ class PurchaseExportTests(unittest.TestCase):
         self.assertFalse(pick(driving_minutes_from_almere=91))
         self.assertFalse(pick(mileage_km=330001))
         self.assertIsNone(candidate({**car,'url':URL.replace('opel','volvo')}))
+
+    def test_research_only_without_route_and_safe_comparable_links(self):
+        from hunter_pro_export import candidate
+        now = datetime.now(timezone.utc)
+        record=dict(url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+            year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
+            description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
+            market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
+                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen',
+                comparable_urls=[URL, URL.replace('m123','m124'),URL.replace('m123','m124')+'?tracking',
+                                 URL.replace('opel','toyota'),'https://example.com/']))
+        picked=select_potential_candidates([record],[],now=now)[0]
+        self.assertEqual(picked['deal_class'],'onderzoek')
+        output=candidate({**picked,'deal_class':'uitstekend'})
+        self.assertEqual(output['deal_class'],'onderzoek')
+        self.assertEqual(output['comparable_urls'],[URL.replace('m123','m124')])
+        self.assertGreater(output['trade_estimate']['net_eur'],500)
