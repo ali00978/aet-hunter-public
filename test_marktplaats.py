@@ -1192,3 +1192,30 @@ class PublicSellerEvidenceTests(unittest.TestCase):
         for description in ("Inruil mogelijk voor een andere auto.", "Onderhouden bij Car Store. Bonnen aanwezig.",
                             "Wij zijn de tweede eigenaar. Auto is goed onderhouden."):
             self.assertEqual(seller_evidence({"seller_platform_type":"CONSUMER","description":description})["seller_type"],"particulier")
+
+class PrivateEvidenceOrderTests(unittest.TestCase):
+    def test_cold_year_searches_rotate_and_preserve_every_valuation_slot(self):
+        queries=["q"+str(n) for n in range(28)]
+        protected=queries[:4]
+        active=scanner.acquisition_plan(queries,{},protected,3)
+        following=scanner.acquisition_plan(queries,{},protected,4)
+        self.assertEqual(active[:4],protected)
+        self.assertEqual(len(set(active)),28)
+        self.assertEqual(len(set(active)-scanner.PRIVATE_SEARCH_URLS.keys()),8)
+        years=scanner.PRIVATE_YEAR_SEARCHES.keys() & set(active)
+        self.assertEqual(len(years),10)
+        self.assertTrue(years.isdisjoint(following))
+        self.assertEqual(scanner.acquisition_plan(queries,{},queries,0),queries)
+        self.assertEqual(scanner.acquisition_plan(queries[:8],{},[],0),queries[:8])
+
+    def test_complete_detail_evidence_precedes_unknown_odometer_without_inventing_km(self):
+        missing, known, incomplete = [URL.replace("m123","m"+str(i)) for i in range(4001,4004)]
+        facts={url:dict(price=1600,price_type="FIXED",seller_type="particulier",year="2011")
+               for url in (missing, known, incomplete)}
+        facts[known]["mileage_km"]="179000"
+        facts[incomplete].update(year=None,mileage_km="120000")
+        with patch.object(scanner,"select_diverse_detail_links",return_value=[known,incomplete]):
+            selected,_=scanner.prioritize_undelivered_purchase_details(
+                 [missing],[[missing,known,incomplete]],{},{},1000,facts,set(),3)
+        self.assertEqual(selected,[known,incomplete,missing])
+        self.assertNotIn("mileage_km",facts[missing])
