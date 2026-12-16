@@ -246,6 +246,10 @@ def claim_marktplaats_window(root, now):
         last = saved["started_at"]
         if type(last) is not int or last < 0 or last > started:
             raise ValueError("Invalid Marktplaats schedule checkpoint")
+        minutes = (started - last) // 60
+        print("marktplaats: minuten_sinds_vorige_start=" + str(minutes), flush=True)
+        if minutes > 150:
+            print("::warning title=Marktplaats te laat::Meer dan 150 minuten tussen starts", flush=True)
         # A late start close to a boundary must not be followed by an
         # immediate second scan. The next catch-up trigger can service it.
         if (last - 17 * 60) // 7200 == window or started - last < 3600:

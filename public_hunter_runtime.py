@@ -355,7 +355,8 @@ def delivery_report(candidates, status, receipts):
     print("marktplaats: particulier_vast_met_km=" + str(len(complete)) +
           ", met_kostenraming=" + str(len(estimated)) +
           ", marge_wacht_op_route=" + str(needs_route), flush=True)
-    for field in ("cost_supported_cards", "budget_searches", "budget_unseen_affordable",
+    for field in ("cost_supported_cards", "extra_private_searches", "extra_private_fresh",
+                  "budget_searches", "budget_unseen_affordable",
                   "withdrawn_on_search", "deeper_pages", "private_model_pages",
                   "private_new_affordable", "generic_new_affordable",
                   "unseen_affordable_private_search_cards"):

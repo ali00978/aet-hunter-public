@@ -14,8 +14,10 @@ on:
         default: false
   schedule:
     - cron: '17 */2 * * *'
-    # A missing/delayed primary has one catch-up opportunity per window.
+    # Both catch-up checks share the same encrypted two-hour claim.
+    # No extra scan or provider calls when a slot is already serviced.
     - cron: '7 1-23/2 * * *'
+    - cron: '41 1-23/2 * * *'
     - cron: '47 2,10,18 * * *'
 
 permissions:
@@ -28,7 +30,7 @@ concurrency:
 jobs:
   marktplaats:
     if: >-
-      ${{ github.repository == 'ali00978/aet-hunter-public' && github.ref == 'refs/heads/main' && vars.AET_PUBLIC_HUNTER_ENABLED == 'true' && vars.AET_GITHUB_TERMS_APPROVED == 'true' && (github.event.schedule == '17 */2 * * *' || github.event.schedule == '7 1-23/2 * * *' || (github.event_name == 'workflow_dispatch' && inputs.platform == 'marktplaats')) }}
+      ${{ github.repository == 'ali00978/aet-hunter-public' && github.ref == 'refs/heads/main' && vars.AET_PUBLIC_HUNTER_ENABLED == 'true' && vars.AET_GITHUB_TERMS_APPROVED == 'true' && (github.event.schedule == '17 */2 * * *' || github.event.schedule == '7 1-23/2 * * *' || github.event.schedule == '41 1-23/2 * * *' || (github.event_name == 'workflow_dispatch' && inputs.platform == 'marktplaats')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -1230,6 +1230,36 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
         self.assertNotIn("mileage_km",facts[missing])
 
 class BudgetRotationTests(unittest.TestCase):
+    def test_idle_119_of_145_request_round_funds_eight_searches_and_preserves_detail_space(self):
+        def row(n):
+            return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                        unseen_affordable_private_cards=n)
+        previous={q:row(2+i%2) for i,q in enumerate(list(scanner.BUDGET_SEARCHES)[:8])}
+        previous.update({'query'+str(i):row(1 if i<7 else 0) for i in range(20)})
+        status=dict(scan_health='ok',detail_pages_attempted=82,new_deliveries_acknowledged=25,
+                    requests_attempted_total=119,search_pages_requested=37,query_metrics=previous)
+        plan=list(previous)
+        def pick(backlog=0, **changes):
+            return scanner.spare_private_searches(plan,{**status,**changes},[previous],4,backlog)
+        extra=pick()
+        self.assertEqual(len(set(extra)),8)
+        self.assertFalse(set(extra)&set(plan))
+        self.assertTrue(set(extra).issubset(scanner.BUDGET_SEARCHES))
+        self.assertEqual(len({x.split()[1] for x in extra}),8)
+        self.assertGreaterEqual(145-37-len(extra),82+2*len(extra))
+        for changes in (dict(blocked_this_run=True),dict(global_backoff_active=True),
+                        dict(run_time_limit_reached=True),dict(new_deliveries_acknowledged=50),
+                        dict(search_errors=1),dict(detail_errors=1),dict(detail_pages_attempted=True),
+                        dict(requests_attempted_total=118),dict(backlog=1),
+                        dict(requests_attempted_total=145,detail_pages_attempted=108)):
+            self.assertEqual(pick(**changes),[])
+        self.assertEqual(len(pick(requests_attempted_total=139,detail_pages_attempted=102)),2)
+        self.assertTrue(scanner.continue_spare_searches(previous,0,37))
+        self.assertFalse(scanner.continue_spare_searches(previous,1,37))
+        self.assertFalse(scanner.continue_spare_searches({q:row(3) for q in plan},0,37))
+        self.assertFalse(scanner.continue_spare_searches(previous,0,55))
+        self.assertFalse(scanner.continue_spare_searches({'bad':row(False)},0,1))
+
     def test_sustain_measured_budget_yield_without_extra_requests(self):
         def metric(n):
             return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
