@@ -1219,3 +1219,63 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
                  [missing],[[missing,known,incomplete]],{},{},1000,facts,set(),3)
         self.assertEqual(selected,[known,incomplete,missing])
         self.assertNotIn("mileage_km",facts[missing])
+
+class BudgetRotationTests(unittest.TestCase):
+    def test_only_dry_private_pages_move_and_targets_survive(self):
+        queries = ['q'+str(i) for i in range(28)]
+        status = dict(scan_health='ok',detail_pages_attempted=94,
+                      fixed_private_candidates=53,new_deliveries_acknowledged=14)
+        old = scanner.acquisition_plan(queries,status,queries[:4],2)
+        make = list(scanner.PRIVATE_BRAND_SEARCHES)
+        healthy = {make[0],make[2]}
+        def metric(n):
+            return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                        unseen_affordable_private_cards=n)
+        history = [{q:metric(5 if q in healthy else 0) for q in scanner.PRIVATE_SEARCH_URLS
+                    if q not in scanner.BUDGET_SEARCHES}]
+        status['query_metrics_history']=history
+        updated=scanner.acquisition_plan(queries,status,queries[:4],2)
+        self.assertEqual(len(set(updated)),28)
+        self.assertEqual(updated[:8],old[:8])
+        self.assertTrue(healthy.issubset(updated))
+        self.assertEqual(len(set(updated)&set(scanner.PRIVATE_BUDGET_YEARS)),3)
+        self.assertEqual(len(set(updated)&set(scanner.PRIVATE_BUDGET_MODELS)),3)
+        self.assertTrue(all(scanner.public_search_url(q).startswith('https://www.marktplaats.nl/l/auto-s/')
+                            for q in set(updated)&set(scanner.BUDGET_SEARCHES)))
+        for key,value in [('new_deliveries_acknowledged',25),('blocked_this_run',True),
+                          ('global_backoff_active',True),('new_deliveries_acknowledged',False)]:
+            plan=scanner.acquisition_plan(queries,{**status,key:value},queries[:4],2)
+            self.assertFalse(set(plan)&set(scanner.BUDGET_SEARCHES))
+    def test_repeat_skip_and_invalid_history_never_drive_rotation(self):
+        terms=['particulier opel','particulier toyota','particulier fiat panda']
+        metric=dict(http_status=200,unique_cards_seen=30,affordable_private_cards=2,
+                    unseen_affordable_private_cards=0)
+        history=[{q:metric for q in terms}]
+        first=scanner.rotate_budget_searches(terms,terms[1:],history,2)
+        second=scanner.rotate_budget_searches(terms,terms[1:],history+[{first[0]:metric}],2)
+        self.assertNotEqual(first[0],second[0])
+        self.assertEqual(first[1:],terms[1:])
+        self.assertEqual(second[1:],terms[1:])
+        for changes in (dict(http_status=403),dict(unique_cards_seen=0),
+                        dict(unseen_affordable_private_cards=True),dict(affordable_private_cards=31)):
+            self.assertEqual(scanner.rotate_budget_searches(terms,[],[{
+                terms[0]:{**metric,**changes}}],2),terms)
+
+    def test_select_priced_gaps_before_unpriced_cards_without_making_an_offer(self):
+        car = dict(title='Opel Corsa 2006',price=1100,price_type='FIXED',
+                   seller_type='onbekend',year=2006,mileage_km=130000)
+        comparison = dict(status='indicatieve_vraagprijzen',sample_size=5,
+                          median_asking_price_eur=2400, high_price_dispersion=False)
+        with patch.object(scanner,'market_comparison',return_value=comparison):
+            self.assertEqual(scanner.search_card_market_gap_rank(URL,car),-6)
+            self.assertNotEqual(scanner.search_card_market_gap_rank(URL,dict(car,mileage_km=255000)),-6)
+            self.assertIsNone(scanner.search_card_market_gap_rank(URL,dict(car,price_type='MIN_BID')))
+            comparison['high_price_dispersion']=True
+            self.assertIsNone(scanner.search_card_market_gap_rank(URL,car))
+        other = URL.replace('m123','m991111')
+        facts = {URL:car,other:dict(car,seller_type='particulier')}
+        with patch.object(scanner,'select_diverse_detail_links',return_value=[URL]):
+            result,_=scanner.prioritize_undelivered_purchase_details(
+                [other],[[other,URL]],{},{},1000,facts,set(),1,priorities={URL:(-6,1100)})
+        self.assertEqual(result,[URL])
+        self.assertNotIn('trade_estimate',car)

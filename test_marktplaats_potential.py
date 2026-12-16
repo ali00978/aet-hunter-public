@@ -513,7 +513,8 @@ class PurchaseExportTests(unittest.TestCase):
             driving_minutes_from_almere=90,
             price_history=[dict(price_eur=1450,checked_at=(now-timedelta(days=1)).isoformat())],
             market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
-                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen'))
+                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen',
+                comparable_urls=[URL.replace('m123','m'+str(i)) for i in range(301,307)]))
         def pick(**patch):
             return select_potential_candidates([{**car,**patch}],[],now=now,max_price=9000)
         data = candidate(pick()[0])
@@ -557,6 +558,12 @@ class PurchaseExportTests(unittest.TestCase):
         def evaluate(**fields):
             return candidate(select_potential_candidates([{**record,**fields}],[],now=now)[0])
         self.assertEqual(evaluate()['financial_tier'],'uitstekend')
+        comparison = record['market_comparison']
+        for n, label in ((0,'onderzoek'),(2,'onderzoek'),(3,'mogelijk'),(4,'mogelijk'),(5,'uitstekend')):
+            change = dict(comparison,comparable_urls=comparison['comparable_urls'][:n])
+            car = evaluate(market_comparison=change,driving_minutes_from_almere=75)
+            self.assertEqual(car['financial_tier'],label)
+            self.assertEqual(car['deal_class'],label)
         self.assertEqual(evaluate()['deal_class'],'onderzoek')
         self.assertEqual(evaluate(driving_minutes_from_almere=90)['deal_class'],'uitstekend')
         self.assertEqual(evaluate(description='Kort.')['financial_tier'],'onderzoek')

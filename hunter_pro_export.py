@@ -162,17 +162,16 @@ def candidate(row,archive=False):
         result["trade_estimate"] = {"resale_eur":sale, "costs_eur":costs,
             "target_eur":goal, "net_eur":net, "max_buy_eur":min(3000,max(0,sale-costs-goal))}
         tier = row.get("financial_tier", row.get("deal_class"))
+        # Match the receiver: a count alone cannot substantiate a purchase.
         if (net >= goal and seller == "particulier" and km and year
-                and row.get("potential_category") == "vaste_prijs" and tier in ("mogelijk","uitstekend")):
-            result["financial_tier"] = ("uitstekend" if tier == "uitstekend" and sample >= 5
+                and len(links) >= 3 and row.get("potential_category") == "vaste_prijs"
+                and tier in ("mogelijk","uitstekend")):
+            result["financial_tier"] = ("uitstekend" if tier == "uitstekend" and len(links) >= 5
                 and compar.get("confidence") == "goed_onderbouwde_vraagprijzen" else "mogelijk")
-        if (net >= goal and seller == "particulier" and km and year
-                and result["driving_minutes_from_almere"] is not None
-                and row.get("potential_category") == "vaste_prijs"
-                and row.get("deal_class") in ("uitstekend", "mogelijk")):
-            result["deal_class"] = ("uitstekend" if row["deal_class"] == "uitstekend"
-                and sample >= 5 and compar.get("confidence") == "goed_onderbouwde_vraagprijzen"
-                else "mogelijk")
+            if (result["driving_minutes_from_almere"] is not None
+                    and row.get("deal_class") in ("uitstekend","mogelijk")):
+                result["deal_class"] = (result["financial_tier"] if row["deal_class"] == "uitstekend"
+                                        else "mogelijk")
     # A seller may change the Marktplaats URL slug without changing the car.
     # Keep the latest clickable URL but don't create a false update event.
     stable={k:v for k,v in result.items() if k not in ("rank","url")}
