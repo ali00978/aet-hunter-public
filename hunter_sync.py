@@ -113,7 +113,11 @@ def send(payload, endpoint, token):
     body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(body) > 1800000:
         raise ValueError("Hunter sync payload is too large")
+    meta = payload.get("scan") if isinstance(payload, dict) else None
+    marktplaats = (isinstance(meta, dict) and meta.get("source") == "marktplaats"
+                   and meta.get("platform") == "marktplaats")
     for attempt in range(3):
+        wait = 2 * (attempt + 1)
         request = Request(endpoint, data=body, method="POST",
                           headers={"Content-Type": "application/json",
                                    "X-Hunter-Token": token,
@@ -133,9 +137,9 @@ def send(payload, endpoint, token):
                     raise ValueError("AET Pro sync receipt is not valid JSON") from None
                 if not isinstance(answer, dict) or answer.get("received") is not True:
                     raise ValueError("AET PRO did not confirm synchronization")
-                # Legacy <=30-car receipts only say received=true. Larger
-                # batches need explicit proof all records were accepted;
-                # otherwise an old Worker could silently drop cars 31-100.
+                # Current Marktplaats packets must be acknowledged explicitly,
+                # including empty checks, rechecks and status-only updates.
+                # Preserve compatibility for older unspecified small packets.
                 scan = payload.get("scan") if isinstance(payload, dict) else None
                 identifiers = scan.get("candidate_ids") if isinstance(scan, dict) else None
                 expected = len(identifiers) if isinstance(identifiers, list) else 0
@@ -147,18 +151,37 @@ def send(payload, endpoint, token):
                 if receipt_id is not None and (not isinstance(scan, dict)
                         or receipt_id != scan.get("id")):
                     raise ValueError("AET Pro acknowledged a different scan")
-                if expected > 30 and (type(acknowledged) is not int
+                if (marktplaats or expected > 30) and (type(acknowledged) is not int
                         or not isinstance(receipt_id, str)
                         or receipt_id != scan.get("id")):
-                    raise ValueError("AET Pro must confirm all >30 candidates explicitly")
+                    raise ValueError("AET Pro must confirm the complete scan explicitly")
+                if marktplaats:
+                    if "observed" in answer and (type(answer["observed"]) is not int
+                                                 or answer["observed"] != expected):
+                        raise ValueError("AET Pro did not observe the complete scan")
+                    counts = ("added", "updated", "unchanged")
+                    if any(k in answer for k in counts) and not (
+                            all(type(answer.get(k)) is int and 0 <= answer[k] <= expected for k in counts)
+                            and sum(answer[k] for k in counts) == expected):
+                        raise ValueError("Inconsistent AET Pro import totals")
                 return answer
         except HTTPError as error:
-            if error.code not in (429, 502, 503, 504) or attempt == 2:
+            retryable = error.code in (429, 502, 503, 504) or (marktplaats and error.code == 500)
+            # Retrying the identical request is safe only with the same scan ID.
+            # A long or absolute Retry-After belongs to a later scheduled window.
+            if marktplaats and retryable and error.headers:
+                after = error.headers.get("Retry-After")
+                if after is not None:
+                    after = after.strip()
+                    if not after.isascii() or not after.isdigit() or len(after) > 2 or int(after) > 30:
+                        raise ValueError("AET PRO requested a later sync attempt") from None
+                    wait = max(wait, int(after))
+            if not retryable or attempt == 2:
                 raise ValueError("AET PRO refused sync (HTTP " + str(error.code) + ")") from error
         except (URLError, TimeoutError):
             if attempt == 2:
                 raise
-        time.sleep(2 * (attempt + 1))
+        time.sleep(wait)
     raise RuntimeError("Sync failed")
 
 

@@ -362,6 +362,17 @@ def delivery_report(candidates, status, receipts):
         n = status.get(field)
         if type(n) is int and 0 <= n <= 20000:
             print("marktplaats: " + field + "=" + str(n), flush=True)
+    # A transport acknowledgment is distinct from new database rows.
+    # An idempotent retry may have no import totals. Never fill gaps with zero.
+    keys = ("added", "updated", "unchanged")
+    if (receipts and all(type(r.get(k)) is int and 0 <= r[k] <= 100
+                         for r in receipts for k in keys)
+            and sum(r[k] for r in receipts for k in keys) == len(candidates)):
+        print("marktplaats: database_nieuw=" + str(sum(r["added"] for r in receipts))
+              + ", bijgewerkt=" + str(sum(r["updated"] for r in receipts))
+              + ", ongewijzigd=" + str(sum(r["unchanged"] for r in receipts)), flush=True)
+    else:
+        print("marktplaats: database_nieuw=onbekend", flush=True)
     notices = [r.get("notification") for r in receipts]
     confirmed = sum(n == "stored" for n in notices)
     failed = sum(n == "failed" for n in notices)
