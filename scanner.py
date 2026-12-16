@@ -86,6 +86,32 @@ PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 
 
+def measured_budget_yield(previous):
+    """Compare fresh affordable cards per search in one complete round."""
+    metrics = previous.get('query_metrics')
+    if not isinstance(metrics, dict) or len(metrics) > SEARCHES_PER_RUN:
+        return False
+    budget, other = [], []
+    for term, row in metrics.items():
+        counts = _valid_fresh_query_counts(row)
+        if counts is None or counts[0] > 250:
+            return False
+        (budget if term in BUDGET_SEARCHES else other).append(counts[2])
+    return (len(other) >= 8 and sum(n > 0 for n in budget) >= 2
+            and sum(budget) >= 2 * len(budget)
+            and sum(budget) * len(other) > sum(other) * len(budget))
+
+
+def expand_private_queries(previous):
+    """Retain a successful rotation up to the actual delivery target."""
+    n = previous.get('new_deliveries_acknowledged')
+    return (type(n) is int and 0 <= n < PRIVATE_DISCOVERY_TARGET
+            and previous.get('scan_health') == 'ok' and not previous.get('blocked_this_run')
+            and not previous.get('global_backoff_active') and not previous.get('search_errors')
+            and not previous.get('detail_errors')
+            and (n < DISCOVERY_EXPAND_BELOW or measured_budget_yield(previous)))
+
+
 def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
     """Use existing slots for private listings when deliveries fall short."""
     queries = list(queries)
@@ -113,7 +139,7 @@ def private_discovery_search_plan(queries, previous, protected=(), scan_slot=0):
         for index, term in enumerate(PRIVATE_BRAND_SEARCHES):
             year = PRIVATE_SEARCH_YEARS[(scan_slot + index + shift) % len(PRIVATE_SEARCH_YEARS)]
             terms.append(f'{term} {year}')
-    if type(delivered) is int and 0 <= delivered < DISCOVERY_EXPAND_BELOW:
+    if expand_private_queries(previous):
         history = previous.get('query_metrics_history')
         history = history[-7:] if isinstance(history, list) else []
         # Avoid immediately repeating a dry search. Within the oldest group
@@ -189,9 +215,40 @@ def acquisition_plan(queries, previous, protected, scan_slot):
                   if f'{prefix} {y}' not in plan and f'{prefix} {y}' not in latest]
         if unused:
             plan[i] = min(unused, key=lambda q:(last_seen(q), (int(q[-4:])-scan_slot) % 8))
-    delivered = previous.get('new_deliveries_acknowledged')
-    if type(delivered) is int and 0 <= delivered < DISCOVERY_EXPAND_BELOW:
+    if expand_private_queries(previous):
         plan = rotate_budget_searches(plan, protected, recent, scan_slot)
+        if measured_budget_yield(previous):
+            plan = rotate_stale_years(plan, protected, recent, scan_slot)
+    return plan
+
+
+def rotate_stale_years(plan, protected, recent, slot):
+    """Change at most three dry cohorts, preserving make and valuation coverage."""
+    plan = list(plan)
+    changes = 0
+    makes = list(PRIVATE_BRAND_SEARCHES)
+    def observations(q):
+        return [(index, counts[2]) for index, row in enumerate(recent)
+                if isinstance(row, dict)
+                and (counts := _valid_fresh_query_counts(row.get(q)))
+                and 5 <= counts[0] <= 250]
+    for i in range(len(makes)):
+        make = makes[(slot + i) % len(makes)]
+        cohorts = [q for q in plan if q in PRIVATE_YEAR_SEARCHES and q.startswith(make + ' ')]
+        if len(cohorts) < 2:
+            continue
+        stale = [q for q in cohorts if q not in protected and len(observations(q)) >= 2
+                 and all(n <= 1 for _, n in observations(q)[-2:])]
+        options = [q for q in PRIVATE_BUDGET_YEARS if q.startswith(make + ' ')
+                   and q not in plan and q not in protected]
+        options = [q for q in options if not observations(q)
+                   or (observations(q)[-1][0] < len(recent) - 1 and observations(q)[-1][1] > 1)]
+        if stale and options:
+            plan[plan.index(stale[0])] = min(options, key=lambda q:
+                (observations(q)[-1][0] if observations(q) else -1, (int(q[-4:])-slot) % 3))
+            changes += 1
+            if changes == 3:
+                break
     return plan
 
 
@@ -1219,7 +1276,9 @@ def select_second_page_queries(queries, metric_history, page_limit=None):
     explore = [i for i, term in enumerate(queries) if term in PRIVATE_SEARCH_URLS]
     def unused_depth(i):
         samples = [m.get(queries[i]) for m in history if isinstance(m, dict)]
-        return sum(isinstance(m, dict) and 'followup_page' in m for m in samples)
+        # At equal depth prefer affordable cohorts for exploration only.
+        return (sum(isinstance(m, dict) and 'followup_page' in m for m in samples),
+                queries[i] not in BUDGET_SEARCHES)
     for i in sorted(explore, key=unused_depth):
         if len(chosen) >= page_limit - 1:
             break
