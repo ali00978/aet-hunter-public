@@ -143,6 +143,13 @@ class MarktplaatsTests(unittest.TestCase):
         self.assertNotIn(urls[-2], chosen)
         self.assertNotIn(urls[-1], chosen)
 
+    def test_irrelevant_backlog_records_never_block_discovery(self):
+        urls=[URL.replace('m123','m'+str(i)) for i in range(99101,99107)]
+        pending={url:{'facts':dict({'price_type':'FIXED','price':1500,'seller_type':'particulier'},**attrs)}
+                 for url,attrs in zip(urls,[{},dict(unavailable=True),dict(location='Groningen (GR)'),
+                     dict(seller_platform_type='TRADER'),dict(mileage_km=345000),dict(reserved=True)])}
+        self.assertEqual(scanner.ready_purchase_backlog(pending,{}, {},datetime.now(timezone.utc)),urls[:1])
+
     def test_delivered_backlog_does_not_reduce_model_searches(self):
         now = datetime.now(timezone.utc)
         urls = [URL.replace("m123", f"m{n}") for n in range(84000, 84045)]
@@ -1302,10 +1309,16 @@ class BudgetRotationTests(unittest.TestCase):
         for changes in (dict(blocked_this_run=True),dict(global_backoff_active=True),
                         dict(run_time_limit_reached=True),dict(new_deliveries_acknowledged=50),
                         dict(search_errors=1),dict(detail_errors=1),dict(detail_pages_attempted=True),
-                        dict(requests_attempted_total=118),dict(backlog=1),
+                        dict(requests_attempted_total=118),dict(backlog=24),dict(backlog=True),dict(backlog=-1),
                         dict(requests_attempted_total=145,detail_pages_attempted=108)):
             self.assertEqual(pick(**changes),[])
+        for backlog in range(61):
+            self.assertEqual(len(pick(backlog=backlog)),max(0,min(8,(26-backlog)//3)))
         self.assertEqual(len(pick(requests_attempted_total=139,detail_pages_attempted=102)),2)
+        self.assertTrue(scanner.continue_spare_searches(previous,0,44,previous_details=82,backlog=2,extra_done=7))
+        self.assertFalse(scanner.continue_spare_searches(previous,0,45,previous_details=82,backlog=2,extra_done=7))
+        self.assertFalse(scanner.continue_spare_searches(previous,0,37,backlog=23))
+        self.assertFalse(scanner.continue_spare_searches(previous,0,37,previous_details=True))
         self.assertTrue(scanner.continue_spare_searches(previous,0,37))
         self.assertFalse(scanner.continue_spare_searches(previous,1,37))
         self.assertFalse(scanner.continue_spare_searches({q:row(3) for q in plan},0,37))

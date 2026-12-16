@@ -229,7 +229,8 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     Leave two out of three idle requests for checking the newly found cars.
     No extra pagination, no extra total budget, no reduced pacing.
     """
-    if (len(plan) != SEARCHES_PER_RUN or ready_backlog or not isinstance(previous, dict)
+    if (len(plan) != SEARCHES_PER_RUN or type(ready_backlog) is not int
+            or not 0 <= ready_backlog < PRIVATE_DISCOVERY_TARGET or not isinstance(previous, dict)
             or not expand_private_queries(previous) or not measured_budget_yield(previous)
             or previous.get('run_time_limit_reached')):
         return []
@@ -239,8 +240,10 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
             or not 28 <= pages <= 46 or not 30 <= details <= MAX_PER_RUN
             or total != pages + details or total > MAX_TOTAL_REQUESTS):
         return []
-    limit = min(EXTRA_PRIVATE_LIMIT, (MAX_TOTAL_REQUESTS - total) // 3)
-    if not limit:
+    # Reserve one detail slot for every eligible backlog item. A single
+    # waiting car previously shut off the entire extra discovery budget.
+    limit = min(EXTRA_PRIVATE_LIMIT, (MAX_TOTAL_REQUESTS - total - ready_backlog) // 3)
+    if limit <= 0:
         return []
     recent = history[-7:] if isinstance(history, list) else []
     # Prefer new cohorts and previously productive ones. Do not repeat a
@@ -267,7 +270,12 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     return result[:limit]
 
 
-def continue_spare_searches(metrics, errors, requests):
+def continue_spare_searches(metrics, errors, requests, *, previous_details=0, backlog=0, extra_done=0):
+    # The number of real follow-up pages varies. Check the current budget
+    # again before each extra search, leaving two checks per extra page.
+    if (any(type(n) is not int or n < 0 for n in (requests, previous_details, backlog, extra_done))
+            or requests + 1 + previous_details + backlog + 2 * (extra_done + 1) > MAX_TOTAL_REQUESTS):
+        return False
     if errors or requests >= MAX_TOTAL_REQUESTS - 90:
         return False
     fresh = 0
@@ -276,7 +284,7 @@ def continue_spare_searches(metrics, errors, requests):
         if not counts:
             return False
         fresh += counts[2]
-    return fresh < PRIVATE_DISCOVERY_TARGET
+    return fresh + backlog < PRIVATE_DISCOVERY_TARGET
 
 
 def rotate_stale_years(plan, protected, recent, slot):
@@ -1747,14 +1755,16 @@ def ready_purchase_backlog(pending, last_checked, cooldown, now, cached_urls=Non
     Those must not prevent searches for new, genuinely affordable cars. Use
     fixed-price facts or explicit *unverified* search-card price hints only.
     """
+    from hunter_pro_export import clearly_outside_almere_area
     candidates = []
     delivered_ids = delivered_ids or set()
     for url, row in pending.items():
         if 'marktplaats:' + listing_id(url) in delivered_ids:
             continue
         fact = row.get('facts') if isinstance(row, dict) else None
-        if (not isinstance(fact, dict) or fact.get('reserved')
-                or fact.get('seller_type') == 'handelaar'
+        if (not isinstance(fact, dict) or fact.get('reserved') or fact.get('unavailable')
+                or not approved_listing_brand(url) or clearly_outside_almere_area(fact.get('location'))
+                or seller_evidence(fact)['seller_type'] == 'handelaar'
                 or obvious_nonrunning_search_card(fact)
                 or over_purchase_mileage_limit(fact)):
             continue
@@ -3498,6 +3508,7 @@ def main():
     live_search_facts = {}
     listing_query = {}
     card_review_candidates = {}
+    from hunter_pro_export import clearly_outside_almere_area
     query_metrics = {}
     market_gap_rank_cache = {}
     def market_gap_rank(link, fact, card_text):
@@ -3509,7 +3520,9 @@ def main():
     blocked_http_status = None
     for query_index, term in enumerate(selected_queries + extra_terms):
         if term in extra_terms:
-            if not continue_spare_searches(query_metrics, search_errors, search_requests):
+            if not continue_spare_searches(query_metrics, search_errors, search_requests,
+                    previous_details=previous_status.get('detail_pages_attempted'),
+                    backlog=affordable_backlog_ready_at_start, extra_done=query_index-SEARCHES_PER_RUN):
                 break
         if global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
             break
@@ -3710,7 +3723,7 @@ def main():
                     unseen_before_detail = newly_found_affordable_search_card(
                         link, checked_listing_ids_for_search, delivered_to_pro)
                     affordable_private_card = (
-                        not above_purchase_mileage and
+                        not above_purchase_mileage and not clearly_outside_almere_area(fact.get('location')) and
                         fixed_or_unspecified and not financing_hint and
                         fact.get('seller_type') != 'handelaar' and
                         not obvious_nonrunning_search_card(fact) and
