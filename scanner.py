@@ -84,12 +84,13 @@ PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
                        **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
+EXTRA_PRIVATE_LIMIT = 8
 
 
 def measured_budget_yield(previous):
     """Compare fresh affordable cards per search in one complete round."""
     metrics = previous.get('query_metrics')
-    if not isinstance(metrics, dict) or len(metrics) > SEARCHES_PER_RUN:
+    if not isinstance(metrics, dict) or len(metrics) > SEARCHES_PER_RUN + EXTRA_PRIVATE_LIMIT:
         return False
     budget, other = [], []
     for term, row in metrics.items():
@@ -220,6 +221,62 @@ def acquisition_plan(queries, previous, protected, scan_slot):
         if measured_budget_yield(previous):
             plan = rotate_stale_years(plan, protected, recent, scan_slot)
     return plan
+
+
+def spare_private_searches(plan, previous, history, slot, ready_backlog):
+    """Spend idle slots on previously productive affordable categories.
+
+    Leave two out of three idle requests for checking the newly found cars.
+    No extra pagination, no extra total budget, no reduced pacing.
+    """
+    if (len(plan) != SEARCHES_PER_RUN or ready_backlog or not isinstance(previous, dict)
+            or not expand_private_queries(previous) or not measured_budget_yield(previous)
+            or previous.get('run_time_limit_reached')):
+        return []
+    total, pages, details = (previous.get(k) for k in (
+        'requests_attempted_total','search_pages_requested','detail_pages_attempted'))
+    if (any(type(n) is not int for n in (total, pages, details))
+            or not 28 <= pages <= 46 or not 30 <= details <= MAX_PER_RUN
+            or total != pages + details or total > MAX_TOTAL_REQUESTS):
+        return []
+    limit = min(EXTRA_PRIVATE_LIMIT, (MAX_TOTAL_REQUESTS - total) // 3)
+    if not limit:
+        return []
+    recent = history[-7:] if isinstance(history, list) else []
+    # Prefer new cohorts and previously productive ones. Do not repeat a
+    # query from the preceding scan, or a recently measured dry page.
+    choices = []
+    for index, term in enumerate(BUDGET_SEARCHES):
+        if term in plan or term in previous['query_metrics']:
+            continue
+        hits = [(i, n[2]) for i, record in enumerate(recent)
+                if isinstance(record, dict)
+                and (n := _valid_fresh_query_counts(record.get(term))) and n[0] <= 250]
+        if hits and hits[-1][1] < 2:
+            continue
+        last, fresh = hits[-1] if hits else (-1, 0)
+        choices.append(((last, -fresh, (index-slot) % len(BUDGET_SEARCHES)),term))
+    # Spread the first pass across makes, then consider a second year.
+    result, makes = [], set()
+    for _, term in sorted(choices):
+        make = term.split()[1]
+        if make not in makes:
+            result.append(term)
+            makes.add(make)
+    result.extend(term for _,term in sorted(choices) if term not in result)
+    return result[:limit]
+
+
+def continue_spare_searches(metrics, errors, requests):
+    if errors or requests >= MAX_TOTAL_REQUESTS - 90:
+        return False
+    fresh = 0
+    for row in metrics.values():
+        counts = _valid_fresh_query_counts(row)
+        if not counts:
+            return False
+        fresh += counts[2]
+    return fresh < PRIVATE_DISCOVERY_TARGET
 
 
 def rotate_stale_years(plan, protected, recent, slot):
@@ -3359,6 +3416,8 @@ def main():
         and 0 <= run_now.timestamp() - t < 7 * 86400
     }
     selected_second_pages = select_second_page_queries(selected_queries, metric_history)
+    extra_terms = spare_private_searches(selected_queries, previous_status, metric_history,
+                                         scan_slot, affordable_backlog_ready_at_start)
 
     search_cards_skipped_over_budget = 0
     search_cards_with_visible_price = 0
@@ -3397,9 +3456,14 @@ def main():
     withdrawn_ids = set()
     blocked_phase = 'cooldown' if run_blocked else None
     blocked_http_status = None
-    for query_index, term in enumerate(selected_queries):
+    for query_index, term in enumerate(selected_queries + extra_terms):
+        if term in extra_terms:
+            if not continue_spare_searches(query_metrics, search_errors, search_requests):
+                break
         if global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
             break
+        if term in extra_terms:
+            selected_queries.append(term)
         url = public_search_url(term)
         try:
             search_requests += 1
@@ -4369,6 +4433,9 @@ def main():
         'withdrawn_on_search': len(withdrawn_ids),
         'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
             if 'marktplaats:' + k in delivered_to_pro)[:80],
+        'extra_private_searches': sum(q in extra_terms for q in query_metrics),
+        'extra_private_fresh': sum(m.get('unseen_affordable_private_cards', 0)
+                                   for q, m in query_metrics.items() if q in extra_terms),
         'deeper_pages': sum(m.get('followup_page', 2) > 2 for m in query_metrics.values()),
         'budget_searches': sum(t in BUDGET_SEARCHES and m.get('http_status') == 200
                                for t, m in query_metrics.items()),
@@ -4458,7 +4525,7 @@ def main():
         'requests_attempted_total': search_requests + attempted_detail_requests,
         'request_delay_seconds': REQUEST_DELAY_SECONDS, 'detail_request_ceiling': MAX_PER_RUN,
         'total_request_ceiling': MAX_TOTAL_REQUESTS,
-        'search_requests_saved_by_backlog': SEARCHES_PER_RUN - len(selected_queries),
+        'search_requests_saved_by_backlog': max(0, SEARCHES_PER_RUN - len(selected_queries)),
         'pending_detail_count': len(remaining),
         'pending_queue_eligibility_after_scan': pending_queue_eligibility,
         'pending_affordable_fixed_count': pending_affordable_fixed_count,
@@ -4542,7 +4609,7 @@ def main():
         'discovery_year_query_count': sum(
             q.endswith(' '+suffix) for q in selected_queries
             for suffix in YEAR_SEARCH_TERMS),
-        'searches_per_run_ceiling': SEARCHES_PER_RUN, 'links_per_search_cap': PER_QUERY,
+        'searches_per_run_ceiling': SEARCHES_PER_RUN + len(extra_terms), 'links_per_search_cap': PER_QUERY,
         'planned_priority_model_searches': primary_count,
         'planned_secondary_model_searches': secondary_count,
         'search_pages_requested': search_requests,

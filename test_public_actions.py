@@ -129,6 +129,9 @@ class PublicGithubRunnerTests(unittest.TestCase):
         path = Path(__file__).parent / ".github/workflows/public-original-hunter.yml"
         content = path.read_text(encoding="utf-8")
         self.assertIn("cron: '17 */2 * * *'", content)
+        for trigger in ("7 1-23/2 * * *", "41 1-23/2 * * *"):
+            self.assertEqual(content.count("cron: '"+trigger+"'"),1)
+            self.assertEqual(content.count("github.event.schedule == '"+trigger+"'"),1)
         self.assertIn("cron: '47 2,10,18 * * *'", content)
         self.assertIn("AET_APIFY_MONTHLY_BUDGET_USD: '4.65'", content)
         self.assertIn("AET_APIFY_MAX_CHARGE_USD: '0.05'", content)

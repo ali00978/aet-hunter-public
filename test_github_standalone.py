@@ -152,6 +152,19 @@ class GithubStandaloneTests(unittest.TestCase):
             self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=240)))
             self.assertIn("marktplaats_schedule.json", gh.collect_state(root)["files"])
 
+    def test_late_secondary_recovers_a_missed_primary_and_first_fallback_only_once(self):
+        at = datetime(2026, 12, 16, 8, 17, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            with patch('builtins.print') as report:
+                self.assertTrue(gh.claim_marktplaats_window(root, at))
+                self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=84)))
+                self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=204)))
+                self.assertTrue(any("Marktplaats te laat" in str(c) for c in report.call_args_list))
+                self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=240)))
+                self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=290)))
+                self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=324)))
+
     def test_scheduled_duplicate_never_calls_scanner_or_receiver(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "state.enc"
