@@ -328,7 +328,17 @@ def delivery_report(candidates, status, receipts):
           ", ".join(k+"="+str(v) for k,v in counts.items()) +
           ", route_onbekend=" + str(sum(c.get("driving_minutes_from_almere") is None
                                          for c in candidates)), flush=True)
-    for field in ("withdrawn_on_search", "deeper_pages", "private_model_pages",
+    fixed = [c for c in candidates if c.get("price_type") == "advertised_fixed"]
+    complete = [c for c in fixed if type(c.get("mileage_km")) in (int,float)
+                and 0 < c["mileage_km"] <= 330000 and c.get("seller_classification") == "particulier"]
+    estimated = [c for c in complete if isinstance(c.get("trade_estimate"), dict)]
+    needs_route = sum(c.get("financial_tier") in ("uitstekend", "mogelijk")
+                      and c.get("driving_minutes_from_almere") is None for c in estimated)
+    print("marktplaats: particulier_vast_met_km=" + str(len(complete)) +
+          ", met_kostenraming=" + str(len(estimated)) +
+          ", marge_wacht_op_route=" + str(needs_route), flush=True)
+    for field in ("cost_supported_cards", "budget_searches", "budget_unseen_affordable",
+                  "withdrawn_on_search", "deeper_pages", "private_model_pages",
                   "private_new_affordable", "generic_new_affordable",
                   "unseen_affordable_private_search_cards"):
         n = status.get(field)

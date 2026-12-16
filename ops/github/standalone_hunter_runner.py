@@ -234,8 +234,8 @@ def encrypted_checkpoint(root, destination, token):
     os.replace(staged, dest)
 
 
-def claim_marktplaats_window(root, now, scheduled):
-    """Serialize primary and catch-up triggers using the shared encrypted state."""
+def claim_marktplaats_window(root, now):
+    """Share one slot across schedule, delayed jobs and manual recovery."""
     started = int(now.timestamp())
     # Primary starts at minute 17 of each even UTC hour. Late triggers service
     # the current window; never replay a backlog of missed windows.
@@ -248,7 +248,7 @@ def claim_marktplaats_window(root, now, scheduled):
             raise ValueError("Invalid Marktplaats schedule checkpoint")
         # A late start close to a boundary must not be followed by an
         # immediate second scan. The next catch-up trigger can service it.
-        if scheduled and ((last - 17 * 60) // 7200 == window or started - last < 3600):
+        if (last - 17 * 60) // 7200 == window or started - last < 3600:
             return False
     marker.write_text(json.dumps({"started_at": started}), encoding="utf-8")
     return True
@@ -279,13 +279,12 @@ def execute(env=None, platform_runner=None):
                 "Encrypted state missing. Scheduled scans stopped; owner must inspect "
                 "cache retention and explicitly bootstrap before resuming")
         if platform == "marktplaats":
-            scheduled = env.get("GITHUB_EVENT_NAME") == "schedule"
-            if not claim_marktplaats_window(root, datetime.now(timezone.utc), scheduled):
+            if not claim_marktplaats_window(root, datetime.now(timezone.utc)):
                 output = env.get("GITHUB_OUTPUT")
                 if output:
                     with Path(output).open("a", encoding="utf-8") as handle:
                         handle.write("duplicate_window=true\n")
-                print("marktplaats: geplande dubbele start overgeslagen")
+                print("marktplaats: dubbele start overgeslagen")
                 return True
             encrypted_checkpoint(root, cache, token)
         runtime_env = dict(env)

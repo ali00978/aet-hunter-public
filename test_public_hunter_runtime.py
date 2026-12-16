@@ -1678,3 +1678,17 @@ class RecoveryTelemetryTests(unittest.TestCase):
         with patch.dict('os.environ',{'AET_HUNTER_PLATFORM':'marktplaats'}),contextlib.redirect_stdout(output):
             runtime.delivery_report([], {"scan_health":"ok"}, [{"notification":"not_required"}])
         self.assertNotIn("Hunter push controleren", output.getvalue())
+
+class RouteEvidenceLogTests(unittest.TestCase):
+    def test_pending_routes_logged_only_for_complete_priced_private_listings(self):
+        import io, contextlib
+        output=io.StringIO()
+        car=dict(price_type='advertised_fixed',seller_classification='particulier',mileage_km=90000,
+                 financial_tier='mogelijk',trade_estimate={'net_eur':700},title='never-log-this')
+        with contextlib.redirect_stdout(output):
+            runtime.delivery_report([car,dict(car,driving_minutes_from_almere=50),
+                dict(car,financial_tier='onderzoek'),dict(car,mileage_km=None),
+                dict(car,price_type='minimum_bid'),dict(car,seller_classification='onbekend'),
+                dict(car,mileage_km=True),dict(car,trade_estimate=None)],{'scan_health':'ok'},[])
+        self.assertIn('particulier_vast_met_km=4, met_kostenraming=3, marge_wacht_op_route=1',output.getvalue())
+        self.assertNotIn('never-log-this',output.getvalue())

@@ -67,8 +67,21 @@ PRIVATE_MODEL_SEARCHES = {
         PRIVATE_BRAND_SEARCHES[f'particulier {brand}'] + f'q/{model}/'
     for brand, models in PRIVATE_MODELS.items() for model in models
 }
+# Additional public car-category searches. Use only after measured poor
+# acquisition. Keep at least 8 ordinary searches and all valuation targets.
+PRIVATE_BUDGET_YEARS = {
+    f'{term} {year}': f'{url}q/{year}/'
+    for term, url in PRIVATE_BRAND_SEARCHES.items() for year in (2004, 2005, 2006)
+}
+PRIVATE_BUDGET_MODELS = {
+    f'particulier {brand} {model}':
+        f'{BASE}/l/auto-s/{brand}/f/particulier/10898/q/{model}/'
+    for brand, model in (('citroen','c1'), ('fiat','panda'), ('suzuki','alto'),
+                         ('ford','ka'), ('hyundai','i10'), ('kia','picanto'))
+}
+BUDGET_SEARCHES = {**PRIVATE_BUDGET_YEARS, **PRIVATE_BUDGET_MODELS}
 PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
-                       **PRIVATE_MODEL_SEARCHES}
+                       **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 
@@ -176,6 +189,56 @@ def acquisition_plan(queries, previous, protected, scan_slot):
                   if f'{prefix} {y}' not in plan and f'{prefix} {y}' not in latest]
         if unused:
             plan[i] = min(unused, key=lambda q:(last_seen(q), (int(q[-4:])-scan_slot) % 8))
+    delivered = previous.get('new_deliveries_acknowledged')
+    if type(delivered) is int and 0 <= delivered < DISCOVERY_EXPAND_BELOW:
+        plan = rotate_budget_searches(plan, protected, recent, scan_slot)
+    return plan
+
+
+def rotate_budget_searches(plan, protected, history, slot):
+    """Replace unproductive private landing pages without adding requests.
+
+    Repeated brand pages are often dominated by cars above the buy limit.
+    Retain productive ones, explore older years for the same make and use
+    at most three alternative compact models. A previously unseen search
+    always gets a chance before a recently repeated empty one.
+    """
+    plan = list(plan)
+    def observations(term):
+        return [(i, values[2]) for i, record in enumerate(history)
+                if isinstance(record, dict)
+                and (values := _valid_fresh_query_counts(record.get(term))) is not None
+                and values[0] >= 5]
+    def pick(pool):
+        choices = [q for q in pool if q not in plan and q not in protected]
+        def score(item):
+            i, term = item
+            previous = observations(term)
+            last, fresh = previous[-1] if previous else (-1, 0)
+            return (last, -fresh, (i - slot) % len(choices))
+        return min(enumerate(choices), key=score)[1] if choices else None
+    alternatives = 0
+    for i, term in enumerate(plan):
+        if term in protected or term not in PRIVATE_BRAND_SEARCHES:
+            continue
+        data = observations(term)
+        if not data or data[-1][1] > 1:
+            continue
+        alternative = pick([q for q in PRIVATE_BUDGET_YEARS if q.startswith(term + ' ')])
+        if alternative:
+            plan[i] = alternative
+    for i, term in enumerate(plan):
+        if alternatives == 3:
+            break
+        if term in protected or term not in PRIVATE_MODEL_SEARCHES:
+            continue
+        data = observations(term)
+        if not data or data[-1][1] > 1:
+            continue
+        alternative = pick(PRIVATE_BUDGET_MODELS)
+        if alternative:
+            plan[i] = alternative
+            alternatives += 1
     return plan
 
 
@@ -880,7 +943,8 @@ def search_card_market_gap_rank(url, fact, card_text=''):
         year = hints.get('year')
     if km is None:
         km = hints.get('mileage_km')
-    if (year is None or year < MIN_YEAR or km is None
+    structured = fact.get('price_type') == 'FIXED' and fact.get('price') is not None
+    if (year is None or (year < MIN_YEAR and not structured) or km is None
             or warnings or km > MAX_PURCHASE_MILEAGE_KM):
         return None
     try:
@@ -895,6 +959,13 @@ def search_card_market_gap_rank(url, fact, card_text=''):
             return None
     except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
         return None
+    # Only use a measured gap to decide which page to check first. Require
+    # structured prices and reserve unknown APK costs until the detail check.
+    if structured:
+        from car_triage import estimated_trade_costs
+        reserve, _ = estimated_trade_costs(fact, {'apk_status':'onbekend','mileage_km':km})
+        if round(median * .85) - reserve - price >= minimum_profit():
+            return -6
     return -5 if fact.get('seller_type') == 'particulier' else -3
 
 
@@ -3033,7 +3104,10 @@ def prioritize_undelivered_purchase_details(selected, groups, history, cooldown,
         # Within each freshness/seller/price tier prefer evidence that allows
         # a mileage decision and market comparison. Missing data can still
         # be recovered from a detail page when there is spare capacity.
-        return (seller_evidence(fact)['seller_type'] != 'particulier',
+        rank = priorities.get(url) if isinstance(priorities,dict) else None
+        strong_gap = (isinstance(rank, (tuple,list)) and len(rank) >= 1 and rank[0] == -6)
+        return (detail_research_category(url, facts) != 'affordable_fixed' or not strong_gap,
+                seller_evidence(fact)['seller_type'] != 'particulier',
                 detail_research_category(url, facts) != 'affordable_fixed',
                 listing_id(url) in checked_ids,
                 bool(warnings), not km, not year)
@@ -4221,6 +4295,10 @@ def main():
         'scan_started_at': run_now.isoformat(),
         'withdrawn_on_search': len(withdrawn_ids),
         'deeper_pages': sum(m.get('followup_page', 2) > 2 for m in query_metrics.values()),
+        'budget_searches': sum(t in BUDGET_SEARCHES and m.get('http_status') == 200
+                               for t, m in query_metrics.items()),
+        'budget_unseen_affordable': sum(m.get('unseen_affordable_private_cards', 0)
+                                        for t, m in query_metrics.items() if t in BUDGET_SEARCHES),
         'private_model_pages': sum(t in PRIVATE_MODEL_SEARCHES and m.get('http_status') == 200
                                    for t, m in query_metrics.items()),
         'private_new_affordable': sum(m.get('unseen_affordable_private_cards', 0)
@@ -4366,6 +4444,7 @@ def main():
         'search_price_detection_pct': round(100 * search_cards_with_visible_price / search_cards_considered, 1) if search_cards_considered else None,
         'non_bidding_price_detection_pct': price_coverage,
         'search_price_extraction_warning': price_coverage_warning,
+        'cost_supported_cards': sum(rank == -6 for rank in market_gap_rank_cache.values()),
         'market_gap_priority_cards': sum(rank is not None for rank in market_gap_rank_cache.values()),
         'search_cards_with_year': search_cards_with_year,
         'search_cards_with_mileage': search_cards_with_mileage,
