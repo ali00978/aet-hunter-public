@@ -1230,6 +1230,46 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
         self.assertNotIn("mileage_km",facts[missing])
 
 class BudgetRotationTests(unittest.TestCase):
+    def test_sustain_measured_budget_yield_without_extra_requests(self):
+        def metric(n):
+            return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                        unseen_affordable_private_cards=n)
+        queries = ['q'+str(i) for i in range(28)]
+        regular = {q:metric(0) for q in list(scanner.PRIVATE_BRAND_SEARCHES)+queries[:8]}
+        metrics = {**regular,**dict(zip(scanner.PRIVATE_BUDGET_YEARS,map(metric,[5,4,3,3])))}
+        status = dict(scan_health='ok',detail_pages_attempted=88,
+                      fixed_private_candidates=55,new_deliveries_acknowledged=31,
+                      query_metrics=metrics,query_metrics_history=[metrics])
+        for n in (25,31,49):
+            plan=scanner.acquisition_plan(queries,{**status,'new_deliveries_acknowledged':n},queries[:4],2)
+            self.assertEqual(len(set(plan)),28)
+            self.assertEqual(plan[:8],queries[:8])
+            self.assertEqual(len(set(plan)&set(scanner.PRIVATE_BUDGET_YEARS)),5)
+            self.assertEqual(len(set(plan)&set(scanner.PRIVATE_MODEL_SEARCHES)),5)
+        for changes in (dict(new_deliveries_acknowledged=50),dict(blocked_this_run=True),
+                dict(search_errors=1),dict(detail_errors=1),dict(global_backoff_active=True),
+                dict(query_metrics={**metrics,'q0':metric(True)}),dict(query_metrics=regular),
+                dict(query_metrics={q:metric(5) for q in metrics}),
+                dict(query_metrics={q:metric(1) for q in metrics})):
+            self.assertFalse(scanner.expand_private_queries({**status,**changes}))
+        page_plan=queries[:8]+list(scanner.PRIVATE_BRAND_SEARCHES)+list(scanner.PRIVATE_BUDGET_YEARS)
+        pages=scanner.select_second_page_queries(page_plan,[],page_limit=4)
+        self.assertEqual(sum(page_plan[i] in scanner.PRIVATE_BUDGET_YEARS for i in pages),3)
+        self.assertEqual(len(pages),4)
+
+    def test_replace_at_most_three_twice_dry_years_without_losing_any_make(self):
+        years=[q for q in scanner.PRIVATE_YEAR_SEARCHES if q.endswith(('2008','2010'))]
+        recent={q:dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                       unseen_affordable_private_cards=0) for q in years}
+        self.assertEqual(scanner.rotate_stale_years(years,[],[recent],1),years)
+        plan=scanner.rotate_stale_years(years,years[:2],[recent,recent],0)
+        self.assertEqual(plan[:2],years[:2])
+        self.assertEqual(len(set(plan)&set(scanner.PRIVATE_BUDGET_YEARS)),3)
+        self.assertEqual(len(set(plan)),10)
+        for make in scanner.PRIVATE_BRAND_SEARCHES:
+            self.assertEqual(sum(q.startswith(make+' ') for q in plan),2)
+            self.assertTrue(any(q in scanner.PRIVATE_YEAR_SEARCHES and q.startswith(make+' ') for q in plan))
+
     def test_only_dry_private_pages_move_and_targets_survive(self):
         queries = ['q'+str(i) for i in range(28)]
         status = dict(scan_health='ok',detail_pages_attempted=94,
