@@ -9,6 +9,49 @@ from seller_filter import seller_type
 from scanner import search_structured_prices, search_card_signals, search_card_priority, parse, extract_fields, choose_detail_links, select_diverse_detail_links, purchase_review_tier, extract_vehicle_year, interleave_search_results, parse_price_eur, is_financing_offer, buying_opportunity, listing_requires_manual_description_check
 
 class HunterTests(unittest.TestCase):
+    def test_same_scan_reference_targets_are_new_safe_private_cars_only(self):
+        from scanner import fresh_reference_targets
+        from unittest.mock import patch
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/opel/m{345600+i}-corsa'
+        base=dict(title='Opel Corsa 1.2', seller_type='particulier', mileage_km=123000,
+                  year=2011, price_type='FIXED', price=1200)
+        facts={url(i):dict(base, **change) for i,change in enumerate((
+            {}, {}, {}, {}, dict(seller_type='handelaar'), dict(price_type='MIN_BID'),
+            dict(location='Maastricht'), dict(mileage_km=331000), dict(unavailable=True),
+            dict(price=450), dict(price=2000), dict(price=1100), dict(seller_type='onbekend')))}
+        def comparison(row):
+            if row['price']==450:
+                return dict(status='indicatieve_vraagprijzen',sample_size=5)
+            return dict(status='onvoldoende_vergelijkingen',sample_size=2 if row['price']==2000 else 0)
+        with patch('scanner.market_comparison', side_effect=comparison):
+            choices=fresh_reference_targets(list(facts),facts,set(facts)-{url(1)},
+                {'m345602'}, {'marktplaats:m345603'}, limit=2)
+        self.assertEqual(list(choices),['m345610','m345611'])
+        self.assertNotIn('url',facts[url(10)])
+        self.assertNotIn('trade_estimate', choices['m345610'])
+
+    def test_targeted_checks_exclude_invalid_and_conflicting_references(self):
+        from scanner import targeted_reference_links
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/volkswagen/m{354000+i}-golf'
+        now = datetime.now(timezone.utc)
+        base=dict(title='Volkswagen Golf 1.4',year=2010,mileage_km=121000,
+                  price_type='FIXED',price=3900, seller_type='particulier')
+        facts={url(i):dict(base, **change) for i,change in enumerate((
+            dict(price=1500), dict(unavailable=True), dict(currency='USD'), dict(price=2000),
+            dict(title='Volkswagen Golf 1.4 GTE'), dict(title='Volkswagen Golf 1.4 GTI'),
+            dict(title='Volkswagen Golf 1.4 Airco kapot'), dict(price_type='MIN_BID'),
+            dict(mileage_km=171001), dict(year=2007), {}, {}, dict(mileage_km=135000),
+            dict(seller_type='handelaar',price=2450), dict(reserved=True),
+            dict(title='Volkswagen Golf 1.6'), dict(price=True)))}
+        targets={'m354000':dict(facts[url(0)],url=url(0))}
+        found=targeted_reference_links(facts,targets,{url(10):now.isoformat()},
+            {url(11):now.timestamp()+60}, now.timestamp(), references_only=True)
+        self.assertEqual(found,[url(13),url(12)])
+        self.assertEqual(targeted_reference_links(facts, targets, {}, {}, now.timestamp(), limit=0), [])
+        self.assertIn(url(3),targeted_reference_links(facts,targets,{}, {}, now.timestamp()))
+
     def test_spare_detail_capacity_goes_to_safe_fixed_price_cars(self):
         from scanner import refill_after_research_caps, MAX_TOTAL_REQUESTS
         now = datetime.now(timezone.utc).timestamp()

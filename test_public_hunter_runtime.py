@@ -1728,6 +1728,18 @@ class RecoveryTelemetryTests(unittest.TestCase):
         self.assertNotIn("Hunter push controleren", output.getvalue())
 
 class RouteEvidenceLogTests(unittest.TestCase):
+    def test_comparison_progress_is_bounded_and_aggregate_only(self):
+        import io, contextlib
+        output=io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runtime.delivery_report([],dict(scan_health='ok',fresh_reference_targets=5,
+                fresh_reference_checks_planned=3,comparison_pending=18,comparable_candidates=17,
+                comparison_archive_count='private data',seller_name='private data'),[])
+        for metric in ('fresh_reference_targets=5','fresh_reference_checks_planned=3',
+                       'comparison_pending=18','comparable_candidates=17'):
+            self.assertIn(metric,output.getvalue())
+        self.assertNotIn('private data',output.getvalue())
+
     def test_new_storage_counts_are_not_transport_counts(self):
         import io, contextlib
         for receipts, label in (([dict(added=1,updated=1,unchanged=0)],"1, bijgewerkt=1, ongewijzigd=0"),
