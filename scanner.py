@@ -1467,33 +1467,84 @@ def comparison_reference_targets(rows, now, limit=8):
     return selected
 
 
+def fresh_reference_targets(links, facts, live_facts, checked_ids, delivered_ids, limit=8):
+    """Plan comparison checks for new private cars already in the detail queue.
+
+    A card is only a scheduling hint. Only the subsequent verified detail
+    pages may enter the comparison archive or a calculation.
+    """
+    if limit <= 0:
+        return {}
+    targets = []
+    seen = set()
+    for url in links:
+        key = listing_id(url)
+        if (key in seen or url not in live_facts or not approved_listing_brand(url)
+                or not newly_found_affordable_search_card(url, checked_ids, delivered_ids)
+                or detail_research_category(url, facts) != 'affordable_fixed'):
+            continue
+        row = dict(facts[url], url=url)
+        if seller_evidence(row)['seller_type'] != 'particulier' or unsafe_for_purchase_shortlist(row):
+            continue
+        year, km, warnings = search_card_vehicle_hints(row)
+        if not year or not km or warnings or km > MAX_PURCHASE_MILEAGE_KM:
+            continue
+        row.update(year=year, mileage_km=km)
+        if not market_identity(row).get('model'):
+            continue
+        seen.add(key)
+        comparison = market_comparison(row)
+        if comparison.get('status') != 'onvoldoende_vergelijkingen':
+            continue
+        targets.append((3 - comparison['sample_size'], row['price'], key, row))
+    return {key: row for _, _, key, row in sorted(targets)[:limit]}
+
+
 def targeted_reference_links(facts, targets, history, cooldown, now_ts, limit=16,
-                             cached_urls=None):
+                             cached_urls=None, references_only=False):
+    if not targets or limit <= 0:
+        return []
+    from marktplaats_market import technical_risk_signals, extra_repair_reserve
+    # Index once, instead of parsing each card for every target. The same
+    # edition and powertrain rules apply when the detail checks return.
+    index = {}
+    for url, row in facts.items():
+        if (not isinstance(row, dict) or row.get('price_type') != 'FIXED'
+                or row.get('reserved') or row.get('unavailable')
+                or not approved_listing_brand(url)
+                or (references_only and detail_research_category(url, facts) != 'reference')
+                or obvious_nonrunning_search_card(row)):
+            continue
+        price = row.get('price')
+        if (not finite_numeric_state(price) or not 350 <= price <= 12000
+                or str(row.get('currency') or 'EUR').upper() != 'EUR'
+                or is_financing_offer(row) or technical_risk_signals(row)
+                or extra_repair_reserve(row)[0]):
+            continue
+        other = market_identity(dict(row, url=url))
+        year, km, warnings = search_card_vehicle_hints(row)
+        if not other.get('model') or not year or not km or warnings:
+            continue
+        index.setdefault((other['brand'], other['model']), []).append((url, other, year, km))
     groups = []
     for target in targets.values():
         ident, details = market_identity(target), vehicle_facts(target)
+        if not details['year_detected'] or not details['mileage_km'] or details['vehicle_data_warnings']:
+            continue
         options = []
-        for url, row in facts.items():
-            if (row.get('price_type') != 'FIXED' or row.get('reserved')
-                    or not approved_listing_brand(url)
-                    or obvious_nonrunning_search_card(row)):
-                continue
-            price = row.get('price')
-            if not isinstance(price, (int, float)) or not 350 <= price <= 12000 or is_financing_offer(row):
-                continue
-            other, rd = market_identity(row), vehicle_facts(row)
-            if (ident['model'] != other['model'] or ident.get('brand') != other.get('brand')
-                    or any(ident[k] and other[k] and ident[k] != other[k] for k in ('engine_l', 'fuel', 'transmission', 'body'))
-                    or rd['year_detected'] is None or rd['mileage_km'] is None or rd['vehicle_data_warnings']
-                    or abs(rd['year_detected']-details['year_detected']) > 2
-                    or abs(rd['mileage_km']-details['mileage_km']) > 50000
+        for url, other, year, km in index.get((ident['brand'], ident['model']), []):
+            if (any(ident[k] and other[k] and ident[k] != other[k] for k in
+                    ('engine_l', 'fuel', 'transmission', 'body', 'performance_variant'))
+                    or abs(year-details['year_detected']) > 2
+                    or abs(km-details['mileage_km']) > 50000
                     or listing_id(url) == listing_id(target.get('url'))):
                 continue
-            options.append((abs(rd['year_detected']-details['year_detected'])*20000+abs(rd['mileage_km']-details['mileage_km']), url))
-        eligible = choose_detail_links(
-            [u for _, u in sorted(options)], history, cooldown, now_ts,
-            limit=4, cached_urls=cached_urls)
-        groups.append(eligible)
+            distance = abs(year-details['year_detected'])*20000 + abs(km-details['mileage_km'])
+            options.append((distance, url))
+        if options:
+            groups.append(choose_detail_links(
+                [u for _, u in sorted(options)], history, cooldown, now_ts,
+                limit=4, cached_urls=cached_urls))
     return interleave_search_results(groups)[:limit]
 
 
@@ -3859,10 +3910,25 @@ def main():
     reference_links = targeted_reference_links(
         search_facts, reference_targets, last_checked, cooldown, time.time(),
         limit=8, cached_urls=cached_urls)
+    # Reuse the generic reference allocation. Never displace an existing
+    # targeted reference or add searches to complete a new valuation.
+    fresh_targets = fresh_reference_targets(
+        purchase_links, search_facts, live_search_facts,
+        checked_listing_ids_for_search, delivered_to_pro) if not run_blocked else {}
+    fresh_references = targeted_reference_links(
+        search_facts, fresh_targets, last_checked, cooldown, time.time(),
+        limit=8, cached_urls=cached_urls, references_only=True)
     independent_reference_links = fixed_reference_discovery_links(
         search_groups, search_facts, last_checked, cooldown, time.time(),
         cached_urls=cached_urls, limit=min(12, max(4, detail_budget // 8))
     ) if not run_blocked else []
+    # Keep the existing size and leave up to half for broad discovery.
+    n_generic = len(independent_reference_links)
+    targeted_ids = {listing_id(u) for u in reference_links}
+    promoted_references = [u for u in fresh_references
+                           if listing_id(u) not in targeted_ids][:n_generic // 2]
+    independent_reference_links = interleave_search_results(
+        [promoted_references + independent_reference_links])[:n_generic]
     shortlist = []
     for path in (HOTLIST, BIDLIST):
         try:
@@ -4567,6 +4633,8 @@ def main():
         'general_reference_details_scheduled': len(general_reference_links),
         'targeted_reference_details_scheduled': len(reference_links),
         'reference_targets_without_query_cooldown': len(reference_targets),
+        'fresh_reference_targets': len(fresh_targets),
+        'fresh_reference_checks_planned': sum(u in detail_links for u in promoted_references),
         'independent_fixed_reference_details_scheduled': len(independent_reference_links),
         'comparison_search_queries': list(comparison_targets),
         'comparison_search_history': comparison_search_history,
