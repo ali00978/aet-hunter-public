@@ -195,6 +195,10 @@ def identity(row):
         result['body'] = 'hatchback'
     elif 'sedan' in body:
         result['body'] = 'sedan'
+    elif body in ('coupé', 'coupe'):
+        result['body'] = 'coupe'
+    elif body in ('mpv', 'suv of terreinwagen', 'suv'):
+        result['body'] = 'mpv' if body == 'mpv' else 'suv'
     description = str(row.get('description') or '').lower()
     # Engines can be shared across vastly different variants. Do not mix
     # ordinary Golf/Polo asking prices with GTI, GTE, GTD or Golf R.
@@ -223,6 +227,8 @@ def identity(row):
     fuel = str(row.get('fuel_type') or '').lower()
     if fuel in ('benzine', 'diesel', 'elektrisch', 'hybride', 'lpg'):
         result['fuel'] = fuel
+    elif result.get('fuel') is None and re.search(r'\bbenzine\b', title):
+        result['fuel'] = 'benzine'
     trans = str(row.get('transmission') or '').lower()
     if 'handgeschakeld' in trans:
         result['transmission'] = 'handgeschakeld'

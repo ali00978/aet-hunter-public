@@ -3679,7 +3679,7 @@ def main():
                             **fact, 'search_card_price_hint_eur': signals['price'],
                             'search_card_price_unverified': True,
                             'search_card_year_hint': signals['year'],
-                            'search_card_mileage_hint_km': signals['mileage_km']}
+                            'search_card_mileage_hint_km': signals['mileage_km'] or fact.get('search_card_mileage_hint_km')}
                     if signals['price'] is not None:
                         search_cards_with_visible_price += 1
                         priced_on_page += 1

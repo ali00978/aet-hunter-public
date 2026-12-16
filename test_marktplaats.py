@@ -22,6 +22,32 @@ def vehicle(url=URL, price=1250, **fields):
             'offers': {'price': price, 'priceCurrency': 'EUR'}, **fields}
 
 class MarktplaatsTests(unittest.TestCase):
+    def test_public_variant_attributes_are_planning_hints_without_private_text(self):
+        def read(**updates):
+            row=dict(vipUrl=URL, title='Opel Corsa 1.2',
+                categorySpecificDescription='Tellerstand: 176.345 km. Niet doorgeven.',
+                attributes=[dict(key='fuel', value='Benzine'),dict(key='body',value='MPV')],
+                extendedAttributes=[dict(key='transmission',value='Handgeschakeld')])
+            row.update(updates)
+            payload={'props':{'pageProps':{'searchRequestAndResponse':{'listings':[row]}}}}
+            return scanner.search_page_records([json.dumps(payload)])[URL]
+        row=read()
+        self.assertIsNone(row['mileage_km'])
+        self.assertEqual(scanner.search_card_vehicle_hints(row)[1],176345)
+        self.assertNotIn('Niet doorgeven',str(row))
+        ident=scanner.market_identity(row)
+        self.assertEqual((ident['body'],ident['fuel'],ident['transmission']),
+                         ('mpv','benzine','handgeschakeld'))
+        self.assertNotIn('fuel_type',read(extendedAttributes=[dict(key='fuel',value='Diesel')]))
+        self.assertNotIn('search_card_mileage_hint_km',read(description='KM-stand: 251000 km'))
+        self.assertNotIn('search_card_mileage_hint_km',read(categorySpecificDescription='Distributie bij 135.000 km'))
+        self.assertNotIn('search_card_mileage_hint_km',read(attributes=[dict(key='mileage',value=145000)]))
+        self.assertNotIn('transmission',read(extendedAttributes=[{},None,dict(key='transmission',value=[]) ]))
+        self.assertTrue(scanner.over_purchase_mileage_limit(read(description='',categorySpecificDescription='Kilometerstand: 330.001 km')))
+        self.assertEqual(scanner.market_identity(dict(title='Opel Astra Benzine', body_type='Coupé'))['body'],'coupe')
+        self.assertEqual(scanner.market_identity(dict(title='Opel Astra Benzine'))['fuel'],'benzine')
+
+
     def test_first_run_prioritizes_affordable_cars_without_delivery_history(self):
         # A newly installed Hunter has no delivered IDs yet. The priority
         # queue must still use its existing budget for real buy candidates.
