@@ -529,6 +529,32 @@ class PurchaseExportTests(unittest.TestCase):
         self.assertFalse(pick(mileage_km=330001))
         self.assertIsNone(candidate({**car,'url':URL.replace('opel','volvo')}))
 
+    def test_cost_reserves_add_up_and_never_publish_arbitrary_text(self):
+        from marktplaats_potential import _profit_evidence
+        from hunter_pro_export import candidate
+        now = datetime.now(timezone.utc)
+        record=dict(url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+            year=2011,mileage_km=270000,seller_type='particulier',description_source='pagina_tekst',
+            description='Airco werkt niet. Onderhoud onbekend. '+ 'Auto rijdt goed. '*13,
+            apk_status='verloopt_binnen_30_dagen',checked_at=now.isoformat(),
+            market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
+                status='indicatieve_vraagprijzen',confidence='goed_onderbouwde_vraagprijzen',
+                comparable_urls=[URL.replace('m123','m'+str(i)) for i in range(301,307)]))
+        evidence=_profit_evidence(record,record['market_comparison'],1250)
+        parts=evidence['cost_breakdown_eur']
+        self.assertEqual(sum(parts.values()),1250)
+        self.assertEqual(parts['onderhoud_onzekerheid'],200)
+        self.assertEqual(parts['slijtagebuffer'],150)
+        self.assertEqual(parts['apk_binnen_30_dagen'],250)
+        self.assertEqual(parts['airco_diagnose_en_herstelreserve'],400)
+        extra=_profit_evidence(dict(record,estimated_costs_allowance_eur=1400),record['market_comparison'],1250)
+        self.assertEqual(extra['cost_breakdown_eur']['aanvullende_reserve'],150)
+        picked=select_potential_candidates([record],[],now=now)[0]
+        self.assertEqual(candidate(picked)['trade_estimate']['cost_breakdown_eur'],parts)
+        for fake in ({'transport':100},{'private':1250},{'transport':True,'slijtagebuffer':1249}):
+            broken=candidate(dict(picked,trade_estimate=dict(evidence,cost_breakdown_eur=fake)))
+            self.assertNotIn('cost_breakdown_eur',broken['trade_estimate'])
+
     def test_research_only_without_route_and_safe_comparable_links(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)

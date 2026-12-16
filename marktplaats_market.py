@@ -41,11 +41,50 @@ def technical_risk_signals(item):
     return [name for name, pattern in patterns.items() if re.search(pattern, text)]
 
 
+RESERVE_KEYS = frozenset({
+    'transport','verkoop_en_advertentie','voorbereiding_en_kleine_gebreken',
+    'apk_en_mogelijk_herstel','apk_onzekerheid','slijtagebuffer','apk_binnen_30_dagen',
+    'onderhoud_onzekerheid','airco_diagnose_en_herstelreserve','aanvullende_reserve'})
+
+
+def reserve_components(details, total, airco, prior_extra=0):
+    """Explain a computed reserve, never a quote or a registered expense."""
+    parts = {'transport':100, 'verkoop_en_advertentie':50, 'voorbereiding_en_kleine_gebreken':100}
+    if details.get('apk_status') == 'ongunstig':
+        parts['apk_en_mogelijk_herstel'] = 400
+    elif details.get('apk_status') == 'onbekend':
+        parts['apk_onzekerheid'] = 150
+    elif details.get('apk_status') == 'verloopt_binnen_30_dagen':
+        parts['apk_binnen_30_dagen'] = 250
+    if type(details.get('mileage_km')) in (int,float) and details['mileage_km'] >= 250000:
+        parts['slijtagebuffer'] = 150
+    if airco:
+        parts['airco_diagnose_en_herstelreserve'] = airco
+    if prior_extra:
+        parts['aanvullende_reserve'] = prior_extra
+    remainder = total - sum(parts.values())
+    if remainder == 200:
+        parts['onderhoud_onzekerheid'] = remainder
+    elif remainder:
+        return {}
+    return parts
+
+
 def quality_gate(item, base, details, comparison):
     from car_triage import quality_gate as original
     bid_only = item.get('price_type') in ('MIN_BID', 'FAST_BID', 'ON_REQUEST', 'SEE_DESCRIPTION')
     calculation = {**item, 'price': item.get('minimum_bid_eur') or 0} if bid_only else item
-    result = original(calculation, assess(calculation) if bid_only else base, details, comparison)
+    # Adapt the legacy distance flag locally. A city on the old 100 km
+    # list never proves a valid drive from Almere, or the reverse.
+    travel = item.get('driving_minutes_from_almere')
+    route_ok = type(travel) in (float,int) and 0 < travel <= 90
+    route_details = {**details,'distance_from_dronten':'rit_gecontroleerd' if route_ok else 'onbekend'}
+    result = original(calculation, assess(calculation) if bid_only else base, route_details, comparison)
+    if not route_ok:
+        result['actionable_lead'] = False
+        result['missing_information'] = [
+            'Reistijd vanuit Almere (maximaal 90 minuten)' if x == 'afstand' else x
+            for x in result['missing_information']]
     target = minimum_profit()
     result['target_net_profit_eur'] = result['target_profit_eur'] = target
     resale, costs = result.get('indicative_resale_eur'), result.get('estimated_costs_allowance_eur')
@@ -55,21 +94,7 @@ def quality_gate(item, base, details, comparison):
         costs += extra + (250 if apk_soon else 0)
         if apk_soon:
             warnings.append('EUR 250 reserve voor APK die binnen 30 dagen verloopt; keuring en herstel nog controleren')
-        breakdown = {'transport': 100, 'verkoop_en_advertentie': 50, 'voorbereiding_en_kleine_gebreken': 100}
-        if details.get('apk_status') == 'ongunstig':
-            breakdown['apk_en_mogelijk_herstel'] = 400
-        elif details.get('apk_status') == 'onbekend':
-            breakdown['apk_onzekerheid'] = 150
-        if isinstance(details.get('mileage_km'), (int, float)) and details['mileage_km'] >= 250000:
-            breakdown['slijtagebuffer'] = 150
-        if apk_soon:
-            breakdown['apk_binnen_30_dagen'] = 250
-        remainder = costs - extra - sum(breakdown.values())
-        if remainder > 0:
-            breakdown['onderhoud_onzekerheid'] = remainder
-        if extra:
-            breakdown['airco_diagnose_en_herstelreserve'] = extra
-        result['estimated_cost_breakdown_eur'] = breakdown
+        result['estimated_cost_breakdown_eur'] = reserve_components(details, costs, extra)
         result['estimated_costs_allowance_eur'] = costs
         result['repair_review_required'] = bool(extra or apk_soon)
         result['reasons'].extend(warnings)
@@ -142,10 +167,13 @@ def identity(row):
     brands = ('toyota', 'suzuki', 'kia', 'hyundai', 'renault', 'opel', 'peugeot', 'citroen', 'fiat', 'volkswagen', 'ford', 'skoda', 'seat', 'bmw', 'audi', 'mercedes-benz')
     result['brand'] = brand_match.group(1) if brand_match else next((b for b in brands if re.search(r'(?<!\w)'+re.escape(b)+r'(?!\w)', title)), None)
     # Models from the active search pool were missing from the shared legacy parser.
-    extra_models = {'peugeot': ('307',), 'seat': ('leon',), 'toyota': ('corolla',),
+    extra_models = {'peugeot': ('307',), 'seat': ('leon',),
+                    'toyota': ('corolla verso','yaris verso','verso s','corolla','verso'),
+                    'volkswagen': ('lupo','fox'),
+                    'renault': ('grand scenic','scenic','megane'),
                     'audi': ('a3', 'a4'), 'bmw': ('1 serie', '3 serie'),
                     'mercedes-benz': ('a klasse', 'b klasse')}
-    normalized_title = re.sub(r'[-_]', ' ', title)
+    normalized_title = re.sub(r'[-_ ]+', ' ', title.replace('é','e'))
     for model in extra_models.get(result['brand'], ()):
         if re.search(r'(?<!\w)'+re.escape(model)+r'(?!\w)', normalized_title):
             result['model'] = model
@@ -156,7 +184,10 @@ def identity(row):
     if engine and not re.fullmatch(r'[0-6][.,]\d', str(row.get('engine_l') or '')):
         result['engine_l'] = engine.group(1).replace(',', '.')
     body = str(row.get('body_type') or '').lower()
-    if re.search(r'\b(cabrio|cabriolet|cc)\b', title) or 'cabrio' in body:
+    # "1200 cc" describes engine size. A coupé-cabriolet requires
+    # an explicit body, word or a model-specific CC trim.
+    if (re.search(r'\b(cabrio|cabriolet)\b', title) or 'cabrio' in body
+            or re.search(r'\b(?:206|207|307|308|m[eé]gane|eos)\s*cc\b', title)):
         result['body'] = 'cabrio'
     elif 'station' in body or 'wagon' in body:
         result['body'] = 'wagon'

@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from car_triage import HIGH_RISK, vehicle_identity, estimated_trade_costs, extra_checks
 from marktplaats_data import seller_evidence, vehicle_facts
-from marktplaats_market import extra_repair_reserve, listing_id, technical_risk_signals, minimum_profit
+from marktplaats_market import reserve_components, extra_repair_reserve, listing_id, technical_risk_signals, minimum_profit
 from hunter_pro_export import clearly_outside_almere_area
 
 CATEGORIES = {
@@ -47,6 +47,7 @@ def _profit_evidence(row, comparison, price):
     airco_reserve, _ = extra_repair_reserve(row)
     apk_soon_reserve = 250 if details.get('apk_status') == 'verloopt_binnen_30_dagen' else 0
     derived_costs = base_reserve + airco_reserve + apk_soon_reserve
+    minimum_reserve = derived_costs
     stored_costs = row.get('estimated_costs_allowance_eur')
     if _amount(stored_costs):
         derived_costs = max(derived_costs, stored_costs)
@@ -59,6 +60,8 @@ def _profit_evidence(row, comparison, price):
     buy_limit = min(3000, max(0, round(conservative_resale - derived_costs - target)))
     return {'net_eur': margin, 'target_eur': round(target),
             'costs_eur': round(derived_costs), 'resale_eur': round(conservative_resale),
+            'cost_breakdown_eur': reserve_components(details, round(derived_costs), airco_reserve,
+                                                       round(derived_costs) - minimum_reserve),
             'max_buy_eur': buy_limit}
 
 def _candidate(row, now, max_price, diagnostics=None):
