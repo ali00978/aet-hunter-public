@@ -1941,7 +1941,12 @@ def extract_fields(page, listing_url=None):
         result['seller_name'] = seller.get('name') or result['seller_name']
         result['seller_platform_type'] = seller.get('sellerType')
         result['location'] = location.get('cityName') or result['location']
-        result['reserved'] = bool(config.get('isReserved'))
+        # A non-empty string such as "false" is not a reservation. Unknown
+        # wire formats are incomplete evidence, never proof of withdrawal.
+        reservation = config.get('isReserved')
+        result['reserved'] = reservation is True
+        if reservation is not None and type(reservation) is not bool:
+            result['reservation_uncertain'] = True
         result['unavailable'] = any(config.get(key) is True for key in ('isSold', 'isExpired', 'isDeleted'))
         info = config.get('priceInfo')
         valid_price_info = isinstance(info, dict)
@@ -3840,6 +3845,10 @@ def main():
     rejected_old = 0
     comparison_only = []
     attempted_detail_requests = 0
+    # Invalidated URLs also include successful rechecks, malformed pages and
+    # redirects. Only explicit absence or a supported reservation can retire
+    # an already delivered vehicle in AET Pro.
+    inactive_ids = set(withdrawn_ids)
     invalidated_urls = {u for u in live_search_facts if listing_id(u) in withdrawn_ids}
     for link in detail_links:
         if run_blocked or global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
@@ -3867,12 +3876,15 @@ def main():
                 data['location'] = card['location']
             if card.get('mileage_km') is not None:
                 data['search_card_mileage_hint_km'] = card['mileage_km']
+            if data.get('reserved') is True or data.get('unavailable') is True:
+                inactive_ids.add(listing_id(link))
             if data.get('unavailable'):
                 invalidated_urls.add(link)
                 cooldown[link] = time.time() + 7*86400
                 last_checked[link] = datetime.now(timezone.utc).isoformat()
                 continue
-            if not data.get('title') or (data.get('price') is None and not data.get('price_type')):
+            if (data.get('reservation_uncertain') or not data.get('title')
+                    or (data.get('price') is None and not data.get('price_type'))):
                 # A partial HTTP-200 response is not proof that the car vanished.
                 # It is also not a successful detail check: recording it as
                 # checked imposes a 6/48h revisit delay and drops a queued
@@ -3940,6 +3952,8 @@ def main():
             print(f"Advertentie: HTTP {status}; prijs={data['price']}; titel={str(data['title'])[:65]}", flush=True)
         except HTTPError as e:
             if e.code in (404, 410):
+                if approved_listing_brand(e.url) and listing_id(e.url) == listing_id(link):
+                    inactive_ids.add(listing_id(link))
                 invalidated_urls.add(link)
                 cooldown[link] = time.time() + 7 * 86400
                 last_checked[link] = datetime.now(timezone.utc).isoformat()
@@ -4294,6 +4308,8 @@ def main():
         'checked_at': datetime.now(timezone.utc).isoformat(),
         'scan_started_at': run_now.isoformat(),
         'withdrawn_on_search': len(withdrawn_ids),
+        'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
+            if 'marktplaats:' + k in delivered_to_pro)[:80],
         'deeper_pages': sum(m.get('followup_page', 2) > 2 for m in query_metrics.values()),
         'budget_searches': sum(t in BUDGET_SEARCHES and m.get('http_status') == 200
                                for t, m in query_metrics.items()),

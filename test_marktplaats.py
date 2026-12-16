@@ -1120,6 +1120,15 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         self.assertEqual(depth(2)[0],2)
         self.assertIsNone(scanner.private_followup_page(term,scanner.parse(''),[]))
 
+    def test_only_explicit_detail_reservation_is_withdrawal_evidence(self):
+        for flag in (True, False, None, 'false', 'true', 1, [], {}):
+            with self.subTest(flag=flag), patch.object(scanner, 'public_listing_config',
+                    return_value={'isReserved':flag, 'priceInfo':{'priceType':'FIXED','priceCents':145000}}):
+                row = scanner.extract_fields(scanner.parse(page(vehicle())), URL)
+                self.assertIs(row['reserved'], flag is True)
+                self.assertIs(row.get('reservation_uncertain',False),
+                              flag is not None and type(flag) is not bool)
+
     def test_sold_card_invalidates_cache_even_after_slug_change(self):
         for flag in ('isSold','isExpired','isDeleted'):
             listing = {'vipUrl':URL,flag:True,'priceInfo':{'priceType':'FIXED','priceCents':145000}}
