@@ -399,13 +399,17 @@ def delivery_report(candidates, status, receipts):
         else:
             print(summary, flush=True)
     priced = sum(c.get("price_type") == "advertised_fixed" for c in candidates)
-    if (priced < 50 or failed or (missing and candidates)
+    if (len(complete) < 50 or not estimated or failed or (missing and candidates)
             or status.get("scan_health") != "ok"):
 
         # GitHub annotation only in the live job, never in offline test output.
         message = ("Marktplaats: " + str(len(candidates)) +
                    " nieuwe bevestigde overdrachten, doel 50-100. Meldingsfouten: " + str(failed)
-                   + ". Vaste prijzen: " + str(priced) + ". Melding onbekend: " + str(missing) + ". Deelscan: " + str(status.get("scan_health") == "partial_errors"))
+                   + ". Vaste prijzen: " + str(priced)
+                   + ". Particulier met vaste prijs en km: " + str(len(complete))
+                   + ". Met kostenraming: " + str(len(estimated))
+                   + ". Melding onbekend: " + str(missing)
+                   + ". Deelscan: " + str(status.get("scan_health") == "partial_errors"))
         if os.getenv("AET_HUNTER_PLATFORM") == "marktplaats":
             print("::warning title=Hunter opbrengst controleren::" + message, flush=True)
         else:

@@ -1941,7 +1941,12 @@ def extract_fields(page, listing_url=None):
         result['seller_name'] = seller.get('name') or result['seller_name']
         result['seller_platform_type'] = seller.get('sellerType')
         result['location'] = location.get('cityName') or result['location']
-        result['reserved'] = bool(config.get('isReserved'))
+        # A non-empty string such as "false" is not a reservation. Unknown
+        # wire formats are incomplete evidence, never proof of withdrawal.
+        reservation = config.get('isReserved')
+        result['reserved'] = reservation is True
+        if reservation is not None and type(reservation) is not bool:
+            result['reservation_uncertain'] = True
         result['unavailable'] = any(config.get(key) is True for key in ('isSold', 'isExpired', 'isDeleted'))
         info = config.get('priceInfo')
         valid_price_info = isinstance(info, dict)
@@ -3878,7 +3883,8 @@ def main():
                 cooldown[link] = time.time() + 7*86400
                 last_checked[link] = datetime.now(timezone.utc).isoformat()
                 continue
-            if not data.get('title') or (data.get('price') is None and not data.get('price_type')):
+            if (data.get('reservation_uncertain') or not data.get('title')
+                    or (data.get('price') is None and not data.get('price_type'))):
                 # A partial HTTP-200 response is not proof that the car vanished.
                 # It is also not a successful detail check: recording it as
                 # checked imposes a 6/48h revisit delay and drops a queued

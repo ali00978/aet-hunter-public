@@ -1697,6 +1697,16 @@ class RouteEvidenceLogTests(unittest.TestCase):
         self.assertIn('particulier_vast_met_km=4, met_kostenraming=3, marge_wacht_op_route=1',output.getvalue())
         self.assertNotIn('never-log-this',output.getvalue())
 
+    def test_high_volume_cannot_hide_missing_mileage_or_missing_estimates(self):
+        import io, contextlib
+        car=dict(price_type='advertised_fixed',seller_classification='particulier',mileage_km=90000,
+                 financial_tier='onderzoek',trade_estimate={'net_eur':-100})
+        for row, warn in ((car,False),(dict(car,mileage_km=None),True),(dict(car,trade_estimate=None),True)):
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                runtime.delivery_report([row]*50,{'scan_health':'ok'},[{'notification':'not_required'}])
+            self.assertEqual('Met kostenraming:' in output.getvalue(),warn)
+
 class WithdrawalContractTests(unittest.TestCase):
     def test_only_acknowledged_inactive_records_for_supported_healthy_runs(self):
         known = {"marktplaats:m123","marktplaats:a124","facebook:5","marktplaats:m1-invalid"}
