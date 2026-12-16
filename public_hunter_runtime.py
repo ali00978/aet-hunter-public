@@ -34,7 +34,7 @@ def require_sync(env):
     return endpoint, token
 
 
-def receiver_marktplaats_limit(endpoint, opener=None):
+def receiver_marktplaats_limit(endpoint, opener=None, *, capabilities=None):
     """Negotiate capacity with *our own* AET Pro Worker, never the marketplaces.
 
     Earlier deployed Workers reject >30. Fail closed to 30 if the harmless
@@ -62,6 +62,10 @@ def receiver_marktplaats_limit(endpoint, opener=None):
                 and data.get("database") == "connected"
                 and type(data.get("hunter_max_marktplaats_candidates")) is int
                 and data["hunter_max_marktplaats_candidates"] >= 100):
+            if (isinstance(capabilities, dict) and
+                    type(data.get("hunter_max_withdrawals")) is int and
+                    data["hunter_max_withdrawals"] == 80):
+                capabilities["withdrawals"] = 80
             return 100
     except (OSError, ValueError, TypeError, UnicodeError, RuntimeError):
         return 30
@@ -246,6 +250,20 @@ def durable_scan_identity(env):
         return run_id, "1"
     return str(time.time_ns()), "1"
 
+
+
+def delivery_withdrawals(status, known, active, capabilities):
+    """No absence inference from weak results, redirects or a partial scan."""
+    import re
+    rows = status.get("withdrawn_delivery_ids")
+    if (capabilities.get("withdrawals") != 80 or status.get("scan_health") != "ok"
+            or status.get("blocked_this_run") or status.get("global_backoff_active")
+            or not isinstance(rows, list) or not 1 <= len(rows) <= 80):
+        return []
+    protected = {row["id"] for row in active}
+    return sorted({key for key in rows if isinstance(key, str)
+                   and re.fullmatch(r"marktplaats:[ma][0-9]{1,20}", key)
+                   and key in known and key not in protected})
 
 
 def stable_marktplaats_batch_run_id(run_id, candidates):
@@ -549,6 +567,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
         print(platform + ": eerder_bevestigd_in_historie=" +
               str(checkpoint_history_count(checkpoint, platform)), flush=True)
         rechecks = []
+        capabilities = {}
         broader_mp_feed = None
         previous_mp_signatures = None
         mp_limit = 30
@@ -560,7 +579,7 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             mp_feed = hunter_feed.snapshot()
             hunter_pro_export.write_payload(
                 target=root / "hunter_pro_export.json", feed=mp_feed)
-            mp_limit = receiver_marktplaats_limit(endpoint)
+            mp_limit = receiver_marktplaats_limit(endpoint, capabilities=capabilities)
             print("marktplaats: ontvangercapaciteit_per_batch=" + str(mp_limit),
                   ", doel_nieuwe_autos=50-100", flush=True)
             previously_sent = delivered_ids(checkpoint)
@@ -661,6 +680,8 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             return "unhealthy"
         receipts = []
         total_sent = 0
+        withdrawn = (delivery_withdrawals(status, previously_sent, candidates + rechecks, capabilities)
+                     if platform == "marktplaats" and not partial else [])
         for index, chunk in enumerate(chunks):
             observations = rechecks if index == 0 else []
             # Fit secondary evidence into the same authenticated request.
@@ -676,20 +697,29 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 "marktplaats": len(chunk) if platform == "marktplaats" else 0,
                 "facebook": len(chunk) if platform == "facebook" else 0,
             }
+            # Bind retirements into the idempotency key and revision. They
+            # never become candidate rows, notifications or new discoveries.
+            retiring = withdrawn if index == 0 else []
+            identity = chunk + observations
+            if retiring:
+                digest = hashlib.sha256(b"aet-marktplaats-withdrawn-v1").hexdigest()
+                identity = identity + [{"id": key, "content_hash": digest} for key in retiring]
             batch["revision"] = hashlib.sha256(json.dumps(
-                sorted((car["id"], car["content_hash"]) for car in chunk + observations),
+                sorted((car["id"], car["content_hash"]) for car in identity),
                 separators=(",", ":")).encode("utf-8")).hexdigest()
             # Associate the scan ID with the actual candidate set, NOT its
             # ordinal slot. After partial success a tail batch may become
             # chunk zero on retry. Reusing the old chunk-zero ID could make
             # the receiver silently treat those unsent cars as duplicates.
-            chunk_id = (stable_marktplaats_batch_run_id(run_id, chunk + observations)
+            chunk_id = (stable_marktplaats_batch_run_id(run_id, identity)
                         if platform == "marktplaats" else run_id)
             package = hunter_sync.envelope(
                 source, chunk_id, attempt, now=now,
                 combined=batch, source_status=status)
             if observations:
                 package["rechecks"] = observations
+            if retiring:
+                package["withdrawn_ids"] = retiring
             # Never log raw URLs, offers, credentials or Worker responses.
             answer = hunter_sync.send(package, endpoint, token)
             if answer.get("received") is not True:
@@ -702,6 +732,11 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
                 refreshed = str(count) if type(count) is int and 0 <= count <= len(observations) else "onbekend"
                 print("marktplaats: hercontroles_aangeboden=" + str(len(observations))
                       + ", hercontroles_verwerkt=" + refreshed, flush=True)
+            if retiring:
+                count = answer.get("withdrawn")
+                retired = str(count) if type(count) is int and 0 <= count <= len(retiring) else "onbekend"
+                print("marktplaats: afmeldingen_aangeboden=" + str(len(retiring))
+                      + ", afmeldingen_verwerkt=" + retired, flush=True)
             receipts.append(answer)
             total_sent += len(chunk)
         if platform == "marktplaats":

@@ -1602,6 +1602,10 @@ class ReceiverCapacityTests(unittest.TestCase):
         op=Opener(recent)
         self.assertEqual(runtime.receiver_marktplaats_limit(endpoint,op),100)
         self.assertEqual(op.seen,["https://aet-cars-pro.eltakech100.workers.dev/api/health"])
+        for limit in (80, "80", None, True, 1000):
+            known={}
+            runtime.receiver_marktplaats_limit(endpoint,Opener({**recent,"hunter_max_withdrawals":limit}),capabilities=known)
+            self.assertEqual(known,{"withdrawals":80} if limit==80 else {})
         self.assertEqual(runtime.receiver_marktplaats_limit(endpoint,Opener(
             {"status":"ok","database":"connected"})),30)
         self.assertEqual(runtime.receiver_marktplaats_limit(endpoint,Opener(
@@ -1692,3 +1696,61 @@ class RouteEvidenceLogTests(unittest.TestCase):
                 dict(car,mileage_km=True),dict(car,trade_estimate=None)],{'scan_health':'ok'},[])
         self.assertIn('particulier_vast_met_km=4, met_kostenraming=3, marge_wacht_op_route=1',output.getvalue())
         self.assertNotIn('never-log-this',output.getvalue())
+
+class WithdrawalContractTests(unittest.TestCase):
+    def test_only_acknowledged_inactive_records_for_supported_healthy_runs(self):
+        known = {"marktplaats:m123","marktplaats:a124","facebook:5","marktplaats:m1-invalid"}
+        status = {"scan_health":"ok","withdrawn_delivery_ids":list(known)+["marktplaats:m99",None,"marktplaats:m123"]}
+        active = [{"id":"marktplaats:a124"}]
+        def retire(capabilities=None, **changes):
+            return runtime.delivery_withdrawals({**status,**changes},known,active,
+                {"withdrawals":80} if capabilities is None else capabilities)
+        self.assertEqual(retire(),["marktplaats:m123"])
+        for patch_status in ({"blocked_this_run":True},{"global_backoff_active":True},
+                             {"scan_health":"partial_errors"},{"withdrawn_delivery_ids":None},
+                             {"withdrawn_delivery_ids":["marktplaats:m123"]*81}):
+            self.assertEqual(retire(**patch_status),[])
+        self.assertEqual(retire({}),[])
+        self.assertEqual(retire({"withdrawals":"80"}),[])
+
+    def test_status_only_delivery_is_bound_to_revision_but_never_counted_as_a_car(self):
+        import io, contextlib, scanner, hunter_sync, hunter_feed, hunter_delivery_delta
+        now = datetime.now(timezone.utc)
+        endpoint = "https://aet-cars-pro.eltakech100.workers.dev/api/integrations/hunter/sync"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = {"AET_MODAL_LIVE_ENABLED":"I_ACCEPT_LIVE_SCANS","AET_PRO_SYNC_URL":endpoint,
+                   "AET_HUNTER_SYNC_TOKEN":"x"*26,"AET_HUNTER_STATE_DIR":folder,
+                   "GITHUB_RUN_ID":"200001","GITHUB_RUN_ATTEMPT":"1"}
+            key = "marktplaats:m94562954"
+            hunter_delivery_delta.acknowledge(root,"marktplaats",{key:"a"*64})
+            feed={"version":1,"generated_at":now.isoformat(),"scan_checked_at":now.isoformat(),
+                  "archived":False,"count":0,"cars":[]}
+            ids, requests = [key], []
+            def scan():
+                (root/"marktplaats_status.json").write_text(json.dumps({
+                    "checked_at":now.isoformat(),"scan_health":"ok","withdrawn_delivery_ids":ids}))
+            def limits(endpoint,capabilities):
+                capabilities["withdrawals"]=80
+                return 100
+            def send(payload,*_):
+                requests.append(payload)
+                return {"received":True,"withdrawn":1,"notification":"not_required"}
+            log=io.StringIO()
+            with (patch.object(scanner,"main",side_effect=scan),
+                  patch.object(hunter_feed,"build",return_value=feed),
+                  patch.object(runtime,"receiver_marktplaats_limit",side_effect=limits),
+                  patch.object(hunter_sync,"send",side_effect=send),contextlib.redirect_stdout(log)):
+                for _ in range(2):
+                    self.assertEqual(runtime.run_platform("marktplaats",env=env),"synced")
+                    ids.clear()
+            first, next_scan=requests
+            self.assertEqual(first["withdrawn_ids"],[key])
+            self.assertNotIn("withdrawn_ids",next_scan)
+            self.assertEqual(first["scan"]["candidate_ids"],[])
+            self.assertEqual(first["batch"]["count"],0)
+            self.assertNotEqual(first["batch"]["revision"],next_scan["batch"]["revision"])
+            self.assertNotEqual(first["scan"]["id"],next_scan["scan"]["id"])
+            self.assertEqual(hunter_delivery_delta.delivered_ids(hunter_delivery_delta.load(root)),{key})
+            self.assertNotIn(key,log.getvalue())
+            self.assertIn("afmeldingen_verwerkt=1",log.getvalue())
