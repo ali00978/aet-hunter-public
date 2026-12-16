@@ -161,6 +161,12 @@ def candidate(row,archive=False):
         net = round(sale - costs - fixed, 2)
         result["trade_estimate"] = {"resale_eur":sale, "costs_eur":costs,
             "target_eur":goal, "net_eur":net, "max_buy_eur":min(3000,max(0,sale-costs-goal))}
+        from marktplaats_market import RESERVE_KEYS
+        parts = evidence.get("cost_breakdown_eur")
+        if (isinstance(parts,dict) and parts and parts.keys() <= RESERVE_KEYS
+                and all(type(n) is int and 0 < n <= 12000 for n in parts.values())
+                and sum(parts.values()) == costs):
+            result["trade_estimate"]["cost_breakdown_eur"] = dict(parts)
         tier = row.get("financial_tier", row.get("deal_class"))
         # Match the receiver: a count alone cannot substantiate a purchase.
         if (net >= goal and seller == "particulier" and km and year

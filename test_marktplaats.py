@@ -772,6 +772,32 @@ class DeepMarktplaatsTests(unittest.TestCase):
         self.assertFalse(row['seller_type_verified'])
 
 class VariantRegressionTests(unittest.TestCase):
+    def test_each_preferred_model_has_its_own_comparison_identity(self):
+        from marktplaats_market import identity
+        for brand,models in scanner.PRIVATE_MODELS.items():
+            for model in models:
+                with self.subTest(brand=brand,model=model):
+                    row={'title':brand+' '+model+' 2010','url':URL.replace('/opel/','/'+brand+'/')}
+                    self.assertEqual(identity(row)['model'],model)
+        for title, model in [('Renault Mégane','megane'),('Renault Scénic','scenic'),
+                             ('Renault Grand Scénic','grand scenic'),('Toyota Corolla Verso','corolla verso'),
+                             ('Toyota Verso-S','verso s'),('Toyota Yaris Verso','yaris verso')]:
+            self.assertEqual(identity({'title':title})['model'],model)
+        self.assertNotEqual(identity({'title':'Opel Corsa 1200 cc'})['body'],'cabrio')
+        self.assertEqual(identity({'title':'Peugeot 206 CC'})['body'],'cabrio')
+
+    def test_distance_proxy_never_overrides_an_almere_journey(self):
+        from marktplaats_market import quality_gate
+        details={'distance_from_dronten':'waarschijnlijk_binnen_100km_controleren'}
+        for minutes,valid in [(None,False),(True,False),(91,False),(90,True)]:
+            with patch('car_triage.quality_gate',return_value={'actionable_lead':True,
+                    'missing_information':['afstand'],'reasons':[]}) as source:
+                out=quality_gate({'title':'Opel Corsa','price':1500,'driving_minutes_from_almere':minutes},
+                                 {},details,{})
+            self.assertEqual(out['actionable_lead'],valid)
+            self.assertEqual(source.call_args.args[2]['distance_from_dronten']=='onbekend',not valid)
+        self.assertEqual(details['distance_from_dronten'],'waarschijnlijk_binnen_100km_controleren')
+
     def test_hidden_engine_and_robot_transmission(self):
         from marktplaats_market import identity
         self.assertEqual(identity({'title': 'Suzuki Swift 2005', 'description': 'Swift 1.3 benzine'})['engine_l'], '1.3')
