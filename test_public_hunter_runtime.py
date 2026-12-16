@@ -294,6 +294,50 @@ class StandaloneRuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hunter_sync.send(packet(1), endpoint, token)
 
+    def test_small_and_empty_production_packets_need_exact_receipts(self):
+        import hunter_sync
+        import json
+        from urllib.error import HTTPError
+        from unittest.mock import MagicMock
+        endpoint = "https://aet-cars-pro.eltakech100.workers.dev/api/integrations/hunter/sync"
+        packet = {"scan":{"source":"marktplaats","platform":"marktplaats",
+                          "id":"marktplaats:3123:1","candidate_ids":["marktplaats:m121"]}}
+        token = "x"*26
+        success = dict(received=True,scan_id=packet['scan']['id'],accepted_candidate_count=1,
+                       observed=1,added=1,updated=0,unchanged=0)
+        def reply(data):
+            obj=MagicMock()
+            obj.__enter__.return_value.status=200
+            obj.__enter__.return_value.read.return_value=json.dumps(data).encode()
+            return obj
+        with patch.object(hunter_sync,"build_opener") as client, patch.object(hunter_sync.time,"sleep") as pause:
+            call=client.return_value.open
+            for data in ({"received":True},dict(success,observed=True),dict(success,updated=1),
+                         dict(success,added=False),dict(success,unchanged=None)):
+                call.return_value=reply(data)
+                with self.assertRaises(ValueError):
+                    hunter_sync.send(packet,endpoint,token)
+            call.reset_mock()
+            call.side_effect=[HTTPError(endpoint,500,"retry",{},None),
+                              HTTPError(endpoint,429,"wait",{"Retry-After":"9"},None),reply(success)]
+            self.assertEqual(hunter_sync.send(packet,endpoint,token),success)
+            self.assertEqual([x.args[0] for x in pause.call_args_list],[2,9])
+            self.assertEqual(len({x.args[0].data for x in call.call_args_list}),1)
+            for code,headers in [(409,{}),(401,{}),(503,{"Retry-After":"120"})]:
+                call.reset_mock()
+                call.side_effect=HTTPError(endpoint,code,"stop",headers,None)
+                with self.assertRaises(ValueError):
+                    hunter_sync.send(packet,endpoint,token)
+                self.assertEqual(call.call_count,1)
+            packet["scan"]["candidate_ids"]=[]
+            call.side_effect=None
+            call.return_value=reply({"received":True})
+            with self.assertRaises(ValueError):
+                hunter_sync.send(packet,endpoint,token)
+            call.return_value=reply(dict(received=True,scan_id=packet['scan']['id'],
+                                         accepted_candidate_count=0,notification="replay"))
+            self.assertTrue(hunter_sync.send(packet,endpoint,token)['received'])
+
     def test_pro_endpoint_rejects_other_origins_and_token_in_url(self):
         token = "x" * 26
         good = "https://aet-cars-pro.eltakech100.workers.dev/api/integrations/hunter/sync"
@@ -1684,6 +1728,16 @@ class RecoveryTelemetryTests(unittest.TestCase):
         self.assertNotIn("Hunter push controleren", output.getvalue())
 
 class RouteEvidenceLogTests(unittest.TestCase):
+    def test_new_storage_counts_are_not_transport_counts(self):
+        import io, contextlib
+        for receipts, label in (([dict(added=1,updated=1,unchanged=0)],"1, bijgewerkt=1, ongewijzigd=0"),
+                               ([dict(notification="replay")],"onbekend"),
+                               ([dict(added=2,updated=1,unchanged=0)],"onbekend")):
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                runtime.delivery_report([{},{}],{'scan_health':'ok'},receipts)
+            self.assertIn("database_nieuw="+label,output.getvalue())
+
     def test_pending_routes_logged_only_for_complete_priced_private_listings(self):
         import io, contextlib
         output=io.StringIO()
