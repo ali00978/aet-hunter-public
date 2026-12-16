@@ -174,6 +174,38 @@ def public_listing_config(scripts, expected_id=None):
     return {}
 
 
+def search_vehicle_hints(row, attributes, extended):
+    """Planning only. Neither ad copy nor a search hint verifies an odometer."""
+    out = {}
+    raw = attributes + (extended if isinstance(extended, list) else [])
+    for key, field, allowed in (
+        ('fuel', 'fuel_type', ('benzine','diesel','elektrisch','hybride','lpg')),
+        ('body', 'body_type', ('hatchback','sedan','stationwagon','mpv','cabriolet',
+                              'coupé','coupe','suv of terreinwagen')),
+        ('transmission', 'transmission', ('handgeschakeld','automaat'))):
+        values = {a['value'].strip().casefold() for a in raw
+                  if isinstance(a, dict) and a.get('key') == key and isinstance(a.get('value'), str)}
+        if len(values) == 1 and values.issubset(allowed):
+            out[field] = values.pop()
+    # Read a labelled odometer, never a service interval, range or unlabelled
+    # distance. Don't persist the search description or a conflicting reading.
+    if not any(isinstance(a, dict) and a.get('key') == 'mileage' for a in raw):
+        readings = set()
+        for source in ('categorySpecificDescription', 'description'):
+            text = row.get(source)
+            if not isinstance(text, str):
+                continue
+            for match in re.finditer(
+                    r'(?i)\b(?:kilometerstand|km[ -]?stand|tellerstand)\s*[:=]\s*'
+                    r'(\d{1,3}(?:[., ]\d{3})+|\d{4,7})\s*(?:km|kilometers?)\b', text[:2500]):
+                readings.add(parse_mileage(match.group(1)))
+        if len(readings) == 1:
+            km = readings.pop()
+            if km and 5000 <= km <= 700000:
+                out['search_card_mileage_hint_km'] = km
+    return out
+
+
 def search_page_records(scripts):
     records = {}
     for text in scripts:
@@ -231,6 +263,7 @@ def search_page_records(scripts):
                       'minimum_bid_eur': euros if info.get('priceType') == 'MIN_BID' else None,
                       'year': attrs.get('constructionYear'), 'mileage_km': attrs.get('mileage'),
                       'image_urls': photo_urls([p.get('extraExtraLargeUrl') or p.get('largeUrl') for p in pictures if isinstance(p,dict)] or image_urls)}
+            record.update(search_vehicle_hints(row, raw_attributes, extended))
             record.update(seller_evidence(record))
             previous = records.get(url, {})
             if previous.get('reserved') or previous.get('unavailable'):

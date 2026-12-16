@@ -64,7 +64,10 @@ def candidate(row,archive=False):
     if readings and (max(readings)>330000 or
                      max(readings)-min(readings)>max(1000,round(max(readings)*0.01))):
         return None
-    km = max(readings) if readings else None
+    # Search hints can veto over-limit/conflicting readings. Only the
+    # detailed listing may supply an odometer for the car in AET Pro.
+    detailed = [value for value in measurements[:2] if value is not None]
+    km = max(detailed) if detailed else None
     # Recompute seller evidence at the final export boundary. A stale
     # 'particulier' field must never override a business platform flag or
     # a clearly recognizable dealer name.
