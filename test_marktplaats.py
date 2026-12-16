@@ -805,6 +805,42 @@ class DeepMarktplaatsTests(unittest.TestCase):
         self.assertFalse(row['seller_type_verified'])
 
 class VariantRegressionTests(unittest.TestCase):
+    def test_previously_unidentified_stock_and_similar_variants(self):
+        def identify(brand,title):
+            return scanner.market_identity(dict(url=URL.replace('/opel/','/'+brand+'/'),title=title))
+        for brand,title,model in [
+            ('peugeot','Peugeot 308 1.6 VTi','308'),('peugeot','Peugeot 3008','3008'),
+            ('peugeot','Peugeot 206cc 1.6','206'),('peugeot','Peugeot 308 SW','308'),
+            ('opel','Opel Zafira B 1.8','zafira'),('opel','Opel Zafira Tourer','zafira tourer'),
+            ('volkswagen','Volkswagen up! 1.0','up'),('volkswagen','VW Move Up!','up'),
+            ('volkswagen','Volkswagen e-up!','e-up'),('volkswagen','Up! 1.0','up'),
+            ('volkswagen','Volkswagen Golf onderhoud up-to-date','golf'),
+            ('volkswagen','Volkswagen up to date',None),('opel','Opel 308 pk',None),
+            ('peugeot','Peugeot bouwjaar 2008',None)]:
+            with self.subTest(title=title):
+                self.assertEqual(identify(brand,title)['model'],model)
+        self.assertEqual(identify('peugeot','Peugeot 206cc')['body'],'cabrio')
+        self.assertEqual(identify('peugeot','Peugeot 307sw')['body'],'wagon')
+        self.assertNotEqual(identify('peugeot','Peugeot 206 CC')['performance_variant'],
+                            identify('peugeot','Peugeot 206')['performance_variant'])
+
+    def test_coupe_cabrio_does_not_borrow_prices_from_generic_peugeot(self):
+        from marktplaats_market import market_comparison
+        base=dict(title='Peugeot 206 1.6',price=2100,price_type='FIXED',
+                  mileage_km=130000,year=2006,checked_at=datetime.now(timezone.utc).isoformat())
+        url=URL.replace('/opel/', '/peugeot/')
+        rows=[dict(base,url=url.replace('m123','m'+str(i))) for i in range(33001,33004)]
+        with tempfile.TemporaryDirectory() as tmp:
+            archive=Path(tmp)/'archive.json'
+            archive.write_text(json.dumps(rows))
+            ordinary=market_comparison(dict(base,url=url),archive)
+            cabrio=market_comparison(dict(base,url=url,title='Peugeot 206cc 1.6'),archive)
+        self.assertEqual(ordinary['sample_size'],3)
+        self.assertEqual(cabrio['sample_size'],0)
+        self.assertEqual(cabrio['excluded_variant_conflicts'],3)
+        self.assertNotIn('median_asking_price_eur',cabrio)
+
+
     def test_each_preferred_model_has_its_own_comparison_identity(self):
         from marktplaats_market import identity
         for brand,models in scanner.PRIVATE_MODELS.items():

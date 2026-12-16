@@ -167,7 +167,8 @@ def identity(row):
     brands = ('toyota', 'suzuki', 'kia', 'hyundai', 'renault', 'opel', 'peugeot', 'citroen', 'fiat', 'volkswagen', 'ford', 'skoda', 'seat', 'bmw', 'audi', 'mercedes-benz')
     result['brand'] = brand_match.group(1) if brand_match else next((b for b in brands if re.search(r'(?<!\w)'+re.escape(b)+r'(?!\w)', title)), None)
     # Models from the active search pool were missing from the shared legacy parser.
-    extra_models = {'peugeot': ('307',), 'seat': ('leon',),
+    extra_models = {'peugeot': ('307','308','3008','5008'), 'seat': ('leon',),
+                    'opel': ('zafira tourer','zafira'),
                     'toyota': ('corolla verso','yaris verso','verso s','corolla','verso'),
                     'volkswagen': ('lupo','fox'),
                     'renault': ('grand scenic','scenic','megane'),
@@ -178,6 +179,18 @@ def identity(row):
         if re.search(r'(?<!\w)'+re.escape(model)+r'(?!\w)', normalized_title):
             result['model'] = model
             break
+    # Compact model codes are common in the public category pages. A
+    # Peugeot CC must not be priced using a hatchback with an unknown body.
+    if result['brand'] == 'peugeot':
+        compact = re.search(r'\b(206|207|307|308)\s*(cc|sw)\b', title)
+        if compact:
+            result['model'] = compact.group(1)
+            if compact.group(2) == 'sw':
+                result['body'] = 'wagon'
+    if result['brand'] == 'volkswagen' and result['model'] is None:
+        up = re.search(r'(?:^|\b(?:volkswagen|vw|move|high|take|cross)\s+)(e[- ]?)?up\b(?![- ]to\b)', title)
+        if up:
+            result['model'] = 'e-up' if up.group(1) else 'up'
     if result['brand'] == 'fiat' and result['model'] == 'punto' and re.search(r'\bgrande\b', title):
         result['model'] = 'grande punto'
     engine = re.search(r'(?<![\d.])([0-6][.,]\d{1,2})(?!\d)', title)
@@ -209,6 +222,8 @@ def identity(row):
             variant = trim.group(1)
         elif result['model'] == 'golf' and re.search(r'\bgolf\s+(?:(?:[4-8]|iv|v|vi|vii|viii)\s+)?r\b(?![-\s]*line)', title):
             variant = 'golf_r'
+    elif result['brand'] == 'peugeot' and result['model'] in ('206','207','307','308') and result.get('body') == 'cabrio':
+        variant = 'cc'
     elif result['brand'] == 'fiat' and re.search(r'\babarth\b', title):
         variant = 'abarth'
     result['performance_variant'] = variant
