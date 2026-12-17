@@ -1325,6 +1325,44 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
         self.assertNotIn("mileage_km",facts[missing])
 
 class BudgetRotationTests(unittest.TestCase):
+    def test_idle_capacity_after_two_thin_night_rounds_explores_other_private_models(self):
+        def row(n):
+            return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                        unseen_affordable_private_cards=n)
+        # Reproduce the aggregate yield of the two night runs. Fixtures only.
+        budget=list(scanner.BUDGET_SEARCHES)[:8]
+        others=list(scanner.PRIVATE_YEAR_SEARCHES)[:12]+['model'+str(n) for n in range(8)]
+        for details,new,rest in ((64,8,6),(65,11,11)):
+            metrics={q:row(int(i<6)) for i,q in enumerate(budget)}
+            metrics.update({q:row(int(i<rest)) for i,q in enumerate(others)})
+            status=dict(scan_health='ok',detail_pages_attempted=details,new_deliveries_acknowledged=new,
+                        requests_attempted_total=36+details,search_pages_requested=36,query_metrics=metrics)
+            plan=list(metrics)
+            def pick(**changes):
+                return scanner.spare_private_searches(plan,{**status,**changes},[metrics],3,0)
+            self.assertFalse(scanner.measured_budget_yield(status))
+            extra=pick()
+            self.assertEqual(len(set(extra)),8)
+            self.assertEqual(len({q.split()[1] for q in extra}),5)
+            self.assertFalse(set(extra)&set(plan))
+            self.assertFalse(set(extra)&set(scanner.BUDGET_SEARCHES))
+            self.assertTrue(all(q in scanner.PRIVATE_SEARCH_URLS for q in extra))
+            self.assertTrue(scanner.continue_spare_searches(metrics,0,43,previous_details=details,extra_done=7))
+            for changes in [dict(new_deliveries_acknowledged=25),dict(global_backoff_active=True),
+                    dict(detail_errors=1),dict(search_errors=1),dict(run_time_limit_reached=True),
+                    dict(query_metrics={q:row(0) for q in plan}),
+                    dict(query_metrics={**metrics,budget[0]:row(-1)}),
+                    dict(query_metrics={**metrics,budget[1]:dict(http_status=429)})]:
+                self.assertEqual(pick(**changes),[])
+            helpful,empty,malformed=extra[-1],extra[0],extra[1]
+            history=[{helpful:dict(row(1),fresh_priced_private_with_km=1),empty:row(0),
+                      malformed:dict(http_status=403)},metrics]
+            chosen=scanner.spare_private_searches(plan,status,history,3,0)
+            self.assertEqual(chosen[0],helpful)
+            self.assertNotIn(empty,chosen)
+            self.assertNotIn(malformed,chosen)
+
+
     def test_idle_119_of_145_request_round_funds_eight_searches_and_preserves_detail_space(self):
         def row(n):
             return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
