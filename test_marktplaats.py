@@ -1378,6 +1378,43 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
         self.assertNotIn("mileage_km",facts[missing])
 
 class BudgetRotationTests(unittest.TestCase):
+    def test_saturated_primary_queries_use_spare_model_year_slots_without_retries(self):
+        def row(n):
+            return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,
+                        unseen_affordable_private_cards=n)
+        # Reproduce 36+65 requests with only two eligible unused base terms.
+        primary = list(scanner.BUDGET_SEARCHES)+list(scanner.PRIVATE_MODEL_SEARCHES)+list(scanner.PRIVATE_YEAR_SEARCHES)
+        plan=primary[:20]+['ordinary '+str(i) for i in range(8)]
+        prior={q:row(int(i<17)) for i,q in enumerate(plan)}
+        status=dict(scan_health='ok',detail_pages_attempted=65,new_deliveries_acknowledged=11,
+                    requests_attempted_total=101,search_pages_requested=36,query_metrics=prior)
+        dry=[{q:row(0) for q in primary[i:min(i+20,len(primary)-2)]}
+             for i in range(20,len(primary)-2,20)]
+        def pick(slot=0,history=(),**changes):
+            return scanner.spare_private_searches(plan,{**status,**changes},dry+list(history)+[prior],slot,0)
+        terms=pick()
+        self.assertEqual(len(set(terms)),8)
+        self.assertEqual(set(terms[:2]),set(primary[-2:]))
+        self.assertTrue(set(terms[2:]) <= set(scanner.PRIVATE_MODEL_YEARS))
+        self.assertEqual(len({t.split()[1] for t in terms[2:]}),5)
+        for term in terms[2:]:
+            _,brand,model,year=term.split()
+            self.assertIn(brand,scanner.PRIVATE_MODELS)
+            self.assertEqual(scanner.public_search_url(term),
+                             scanner.PRIVATE_BRAND_SEARCHES['particulier '+brand]+'q/'+model+'+'+year+'/')
+        self.assertEqual(pick(),terms)
+        self.assertNotEqual(pick(slot=10),terms)
+        proven = {t:dict(row(3),fresh_priced_private_with_km=1) for t in terms[2:]}
+        self.assertEqual(pick(history=[proven])[:2],terms[:2])
+        self.assertTrue(set(pick(history=[{t:row(0) for t in terms[2:]}])).isdisjoint(terms[2:]))
+        self.assertEqual(pick(blocked_this_run=True),[])
+        self.assertEqual(pick(global_backoff_active=True),[])
+        self.assertEqual(pick(detail_errors=1),[])
+        self.assertEqual(pick(new_deliveries_acknowledged=50),[])
+        self.assertEqual(len(pick(requests_attempted_total=139,detail_pages_attempted=103)),2)
+        self.assertFalse(scanner.continue_spare_searches(prior,1,37,previous_details=65))
+        self.assertFalse(scanner.continue_spare_searches(prior,0,55,previous_details=65))
+
     def test_idle_capacity_after_two_thin_night_rounds_explores_other_private_models(self):
         def row(n):
             return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,

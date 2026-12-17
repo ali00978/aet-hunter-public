@@ -363,6 +363,7 @@ def delivery_report(candidates, status, receipts, summary_file=None):
                   "comparable_candidates", "comparison_pending", "comparison_archive_count",
                   "cost_supported_cards", "extra_private_planned", "extra_private_searches",
                   "extra_private_fresh", "extra_private_checked_with_km",
+                  "extra_model_year_searches", "extra_model_year_checked_with_km",
                   "budget_searches", "budget_unseen_affordable",
                   "withdrawn_on_search", "deeper_pages", "private_model_pages",
                   "private_new_affordable", "generic_new_affordable",

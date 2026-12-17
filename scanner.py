@@ -80,8 +80,19 @@ PRIVATE_BUDGET_MODELS = {
                          ('ford','ka'), ('hyundai','i10'), ('kia','picanto'))
 }
 BUDGET_SEARCHES = {**PRIVATE_BUDGET_YEARS, **PRIVATE_BUDGET_MODELS}
+# Only as a fallback in spare slots. A model plus a year can surface
+# a different part of a crowded category than either keyword alone.
+# Rotate across makes before another variant of the same model.
+PRIVATE_MODEL_YEARS = {
+    f'particulier {brand} {model} {year}':
+        PRIVATE_BRAND_SEARCHES[f'particulier {brand}'] + f'q/{model}+{year}/'
+    for year in (2008, 2010, 2006, 2011, 2007, 2009, 2012, 2005)
+    for position in range(2)
+    for brand, models in PRIVATE_MODELS.items()
+    for model in [models[position]]
+}
 PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
-                       **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES}
+                       **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES, **PRIVATE_MODEL_YEARS}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 EXTRA_PRIVATE_LIMIT = 8
@@ -262,8 +273,9 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     # Prefer new cohorts and previously productive ones. Do not repeat a
     # query from the preceding scan, or a recently measured dry page.
     choices = []
-    pool = list(BUDGET_SEARCHES) + list(PRIVATE_MODEL_SEARCHES) + list(PRIVATE_YEAR_SEARCHES)
-    for index, term in enumerate(pool):
+    primary = list(BUDGET_SEARCHES) + list(PRIVATE_MODEL_SEARCHES) + list(PRIVATE_YEAR_SEARCHES)
+    # Keep the original rotation and the separate backup rotation stable.
+    for index, term in enumerate(primary + list(PRIVATE_MODEL_YEARS)):
         if term in plan or term in metrics:
             continue
         observations = [(i, record[term]) for i, record in enumerate(recent)
@@ -284,8 +296,14 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
         # price. Without that evidence prefer other models after a dry
         # budget round, and give unseen queries a chance within each pool.
         priority = ((term not in BUDGET_SEARCHES) if proven else (term in BUDGET_SEARCHES))
-        choices.append(((not useful, priority, last, -useful, -fresh,
-                         (index-slot) % len(pool)),term))
+        if term in PRIVATE_MODEL_YEARS:
+            priority = 2
+            rotation = (index-len(primary)-slot) % len(PRIVATE_MODEL_YEARS)
+        else:
+            rotation = (index-slot) % len(primary)
+        # Even a successful backup stays behind the regular search pool.
+        tier = 2 if term in PRIVATE_MODEL_YEARS else int(not useful)
+        choices.append(((tier, priority, not useful, last, -useful, -fresh, rotation),term))
     # Spread checks across makes without losing the better supported pool.
     result = []
     for tier in sorted({rank[:2] for rank, _ in choices}):
@@ -4627,6 +4645,10 @@ def main():
         'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
             if 'marktplaats:' + k in delivered_to_pro)[:80],
         'extra_private_planned': len(extra_terms),
+        'extra_model_year_searches': sum(q in PRIVATE_MODEL_YEARS and m.get('http_status') == 200
+                                         for q,m in query_metrics.items()),
+        'extra_model_year_checked_with_km': sum(m.get('fresh_priced_private_with_km', 0)
+                                                 for q,m in query_metrics.items() if q in PRIVATE_MODEL_YEARS),
         'extra_private_checked_with_km': sum(m.get('fresh_priced_private_with_km', 0)
                                             for q,m in query_metrics.items() if q in extra_terms),
         'extra_private_searches': sum(q in extra_terms for q in query_metrics),
