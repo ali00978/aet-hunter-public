@@ -504,6 +504,29 @@ class UnsentResearchCapTests(unittest.TestCase):
         self.assertFalse({'m'+str(85000+i) for i in range(5)} & ids)
 
 class PurchaseExportTests(unittest.TestCase):
+    def test_comparables_export_only_linked_verified_numeric_observations(self):
+        from hunter_pro_export import candidate
+        now = datetime.now(timezone.utc)
+        record = dict(listing_id='m301',price_eur=3250.50, year=2010, mileage_km=112345,
+                      checked_at=now.isoformat(), seller_name='never send', description='never send')
+        def export(rows):
+            return candidate(dict(url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
+                year=2011,mileage_km=130000,seller_type='particulier',checked_at=now.isoformat(),
+                market_comparison=dict(sample_size=7,median_asking_price_eur=3500,
+                    status='indicatieve_vraagprijzen',comparable_observations=rows,
+                    comparable_urls=[URL.replace('m123','m'+str(i)) for i in range(301,308)])))
+        valid = export([record,dict(record,listing_id='m303',checked_at=(now+timedelta(minutes=15)).isoformat())])
+        self.assertEqual([x['listing_id'] for x in valid['comparable_observations']],['m301','m303'])
+        self.assertNotIn('never send',str(valid))
+        self.assertEqual(len(valid['comparable_urls']),6)
+        self.assertNotIn('trade_estimate', valid)
+        self.assertNotIn('comparable_observations',export([record,record]))
+        for changes in (dict(listing_id='m123'),dict(listing_id='m307'),dict(listing_id=[]),
+                        dict(price_eur=True),dict(price_eur=12001),dict(year=2014),dict(mileage_km=180001),
+                        dict(checked_at=(now-timedelta(days=22)).isoformat()),dict(checked_at='bad'),
+                        dict(checked_at=(now+timedelta(hours=1)).isoformat())):
+            self.assertNotIn('comparable_observations',export([dict(record,**changes)]))
+
     def test_margin_reaches_worker_and_boundaries_remain_hard(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)

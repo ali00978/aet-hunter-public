@@ -66,6 +66,12 @@ class MarktplaatsTests(unittest.TestCase):
                         self.assertEqual(comparison['sample_size'],3)
                         self.assertEqual(comparison['status'],'indicatieve_vraagprijzen')
                         self.assertFalse(comparison['verified_sale_prices'])
+                        observations = comparison['comparable_observations']
+                        self.assertEqual(len(observations), 3)
+                        self.assertEqual({r['listing_id'] for r in observations},
+                                         {scanner.listing_id(u) for u in comparison['comparable_urls']})
+                        self.assertTrue(all(r['price_eur']==3700 and r['mileage_km']==130000
+                                            for r in observations))
                     else:
                         self.assertEqual(stats['verified_reference_replacements'],0)
 
