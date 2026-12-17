@@ -1586,6 +1586,66 @@ def targeted_reference_links(facts, targets, history, cooldown, now_ts, limit=16
     return interleave_search_results(groups)[:limit]
 
 
+def refine_reference_plan(plan, start, generic, checked_rows, facts, live_facts, history,
+                          cooldown, now_ts, checked_at_start, delivered, invalidated, cached_urls=None):
+    """Replace only unvisited generic references after seeing private detail pages.
+
+    Seller evidence is commonly missing on the card. Do not infer it from
+    the search category. Reconsider the unused part of the same reference
+    allocation once the full vehicle, seller and actual price are known.
+    """
+    if not generic or not checked_rows or start < 0 or start >= len(plan):
+        return plan, 0, 0
+    slots = [i for i in range(start, len(plan)) if plan[i] in generic
+             and detail_research_category(plan[i], facts) == 'reference']
+    if not slots:
+        return plan, 0, 0
+    checked = {}
+    for car in checked_rows:
+        url = car.get('url')
+        if not approved_listing_brand(url) or listing_id(url) in invalidated:
+            continue
+        data = vehicle_facts(car)
+        if (not data['year_detected'] or not data['mileage_km'] or data['vehicle_data_warnings']
+                or (car.get('market_comparison') or {}).get('status') != 'onvoldoende_vergelijkingen'):
+            continue
+        checked[url] = car
+    targets = fresh_reference_targets(list(checked), checked, checked, checked_at_start,
+                                      delivered, limit=MAX_PER_RUN)
+    if not targets:
+        return plan, 0, 0
+    # Use only already accepted public links visible in this scan. A
+    # discarded, changed, inactive or restricted URL cannot re-enter here.
+    visible = {}
+    for url, card in live_facts.items():
+        first = facts.get(url)
+        if (not isinstance(first, dict) or not isinstance(card, dict)
+                or listing_id(url) in invalidated or not approved_listing_brand(url)
+                or first.get('price_type') != 'FIXED' or first.get('price') != card.get('price')
+                or first.get('reserved') or first.get('unavailable')
+                or detail_research_category(url, facts) != 'reference'):
+            continue
+        visible[url] = card
+    choices = targeted_reference_links(visible, targets, history, cooldown, now_ts,
+                                        limit=MAX_PER_RUN, cached_urls=cached_urls,
+                                        references_only=True)
+    in_use = {listing_id(u) for u in plan}
+    matched = {listing_id(u) for u in choices}
+    slots = [i for i in slots if listing_id(plan[i]) not in matched]
+    result = list(plan)
+    changes = 0
+    for url in choices:
+        key = listing_id(url)
+        if key in in_use:
+            continue
+        if not slots or changes == 6:
+            break
+        result[slots.pop(0)] = url
+        in_use.add(key)
+        changes += 1
+    return result, len(targets), changes
+
+
 def fixed_reference_discovery_links(groups, facts, history, cooldown, now_ts,
                                     limit=12, cached_urls=None):
     """Reserve a small portion of detail checks for usable FIXED-price references.
@@ -4046,16 +4106,6 @@ def main():
         found, search_facts, last_checked, cooldown, time.time(),
         cached_urls=cached_urls)
     checked_listing_ids_at_start = {listing_id(u) for u in last_checked}
-    new_detail_links_planned = sum(listing_id(u) not in checked_listing_ids_at_start for u in detail_links)
-    recheck_detail_links_planned = eligible_detail_links - new_detail_links_planned
-    # Distinguish new-to-scanner, new-to-delivery and old research checks.
-    # These aggregate counters require NO extra Marktplaats requests and
-    # contain no seller, vehicle, advert URL or other personal data.
-    new_delivery_detail_links_planned = sum(
-        "marktplaats:" + listing_id(link) not in delivered_to_pro
-        for link in detail_links)
-    already_delivered_detail_links_planned = (
-        eligible_detail_links - new_delivery_detail_links_planned)
     # Keep an honest, useful review queue even when recently checked detail
     # pages cannot be fetched again. This is NOT a verified deal list.
     review_path = Path('marktplaats_handmatig_controleren.json')
@@ -4082,9 +4132,22 @@ def main():
     # an already delivered vehicle in AET Pro.
     inactive_ids = set(withdrawn_ids)
     invalidated_urls = {u for u in live_search_facts if listing_id(u) in withdrawn_ids}
-    for link in detail_links:
+    protected_ids = {listing_id(u) for u in (reference_links + promoted_references +
+                     changed_links + refresh_links + archive_priority[:12])}
+    generic = {u for u in independent_reference_links if listing_id(u) not in protected_ids}
+    detail_targets = redirected_references = 0
+    for position in range(len(detail_links)):
         if run_blocked or global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
             break
+        if generic and detail_links[position] in generic and not search_errors and not detail_errors:
+            detail_links, detail_targets, redirected_references = refine_reference_plan(
+                detail_links, position, generic, results, search_facts, live_search_facts,
+                last_checked, cooldown, time.time(), checked_listing_ids_at_start,
+                delivered_to_pro, inactive_ids, cached_urls=cached_urls)
+            generic.clear()
+            if time.monotonic() - started >= MAX_RUN_SECONDS:
+                break
+        link = detail_links[position]
         if cooldown.get(link, 0) > time.time():
             continue
         attempted_detail_requests += 1
@@ -4212,6 +4275,16 @@ def main():
         finally:
             time.sleep(REQUEST_DELAY_SECONDS)
 
+    new_detail_links_planned = sum(listing_id(u) not in checked_listing_ids_at_start for u in detail_links)
+    recheck_detail_links_planned = eligible_detail_links - new_detail_links_planned
+    # Distinguish new-to-scanner, new-to-delivery and old research checks.
+    # These aggregate counters require NO extra Marktplaats requests and
+    # contain no seller, vehicle, advert URL or other personal data.
+    new_delivery_detail_links_planned = sum(
+        "marktplaats:" + listing_id(link) not in delivered_to_pro
+        for link in detail_links)
+    already_delivered_detail_links_planned = (
+        eligible_detail_links - new_delivery_detail_links_planned)
     if not run_blocked and search_requests:
         cooldown.pop(BLOCK_COUNT_KEY, None)
         cooldown.pop(GLOBAL_BACKOFF_KEY, None)
@@ -4692,6 +4765,8 @@ def main():
         'reference_targets_without_query_cooldown': len(reference_targets),
         'fresh_reference_targets': len(fresh_targets),
         'fresh_reference_checks_planned': sum(u in detail_links for u in promoted_references),
+        'verified_reference_targets': detail_targets,
+        'verified_reference_replacements': redirected_references,
         'independent_fixed_reference_details_scheduled': len(independent_reference_links),
         'comparison_search_queries': list(comparison_targets),
         'comparison_search_history': comparison_search_history,

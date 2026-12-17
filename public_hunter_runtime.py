@@ -359,6 +359,7 @@ def delivery_report(candidates, status, receipts, summary_file=None):
           ", marge_wacht_op_route=" + str(needs_route), flush=True)
     for field in ("affordable_fixed_backlog_ready_at_start", "detail_request_budget",
                   "fresh_reference_targets", "fresh_reference_checks_planned",
+                  "verified_reference_targets", "verified_reference_replacements",
                   "comparable_candidates", "comparison_pending", "comparison_archive_count",
                   "cost_supported_cards", "extra_private_planned", "extra_private_searches",
                   "extra_private_fresh", "extra_private_checked_with_km",

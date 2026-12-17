@@ -9,6 +9,67 @@ from seller_filter import seller_type
 from scanner import search_structured_prices, search_card_signals, search_card_priority, parse, extract_fields, choose_detail_links, select_diverse_detail_links, purchase_review_tier, extract_vehicle_year, interleave_search_results, parse_price_eur, is_financing_offer, buying_opportunity, listing_requires_manual_description_check
 
 class HunterTests(unittest.TestCase):
+    def test_confirmed_private_detail_can_redirect_only_unspent_generic_slots(self):
+        from scanner import refine_reference_plan
+        from unittest.mock import patch
+        now = datetime.now(timezone.utc)
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/opel/m{345720+i}-corsa'
+        pending = dict(status='onvoldoende_vergelijkingen', sample_size=2)
+        car = dict(url=url(1),title='Opel Corsa 1.2 benzine',seller_type='particulier',
+                   price_type='FIXED',price=1200,year=2010,mileage_km=130000,
+                   market_comparison=pending)
+        first = dict(car, seller_type='onbekend')
+        ref = dict(title=car['title'], seller_type='handelaar', price_type='FIXED',
+                   price=3900, year=2011, mileage_km=123000)
+        facts = {url(1):first, url(2):dict(ref,year=2016), url(3):dict(ref,year=2018),
+                 url(4):ref, url(5):dict(ref,year=2015), url(6):dict(ref,price=1400,seller_type='particulier')}
+        plan = [url(i) for i in (1,2,3,5,6)]
+        original = list(plan)
+        def run(row=car, **changes):
+            kwargs = dict(plan=plan,start=2,generic={url(2),url(3),url(6)},checked_rows=[row],
+                          facts=facts,live_facts=facts,history={},cooldown={},now_ts=now.timestamp(),
+                          checked_at_start=set(),delivered=set(),invalidated=set())
+            with patch('scanner.market_comparison', return_value=pending):
+                return refine_reference_plan(**{**kwargs,**changes})
+        updated, targets, changed = run()
+        self.assertEqual((targets,changed),(1,1))
+        self.assertEqual(updated,[url(i) for i in (1,2,4,5,6)])
+        self.assertEqual(plan,original)
+        self.assertEqual(facts[url(1)]['seller_type'],'onbekend')
+        self.assertNotIn('trade_estimate',car)
+        for kwargs in (dict(checked_rows=[]),dict(checked_at_start={'m345721'}),
+                       dict(delivered={'marktplaats:m345721'}), dict(invalidated={'m345721'}),
+                       dict(invalidated={'m345724'}),dict(cooldown={url(4)+'-other':now.timestamp()+60}),
+                       dict(history={url(4):now.isoformat()}),dict(live_facts={}),dict(start=len(plan)),
+                       dict(generic={url(6)}),dict(generic=set()),dict(facts={**facts,url(4):dict(ref,price=4000)})):
+            self.assertEqual(run(**kwargs)[0],original)
+        for changes in (dict(seller_type='onbekend'),dict(seller_type='handelaar'),dict(year=None),
+                        dict(price_type='MIN_BID'),dict(mileage_km=330001),dict(unavailable=True),
+                        dict(description='motor kapot'),dict(market_comparison={'status':'indicatieve_vraagprijzen'})):
+            self.assertEqual(run(dict(car,**changes))[0],original)
+        for changes in (dict(mileage_km=200000),dict(unavailable=True),dict(currency='USD'),
+                        dict(title='Opel Corsa 1.6 diesel'),dict(price_type='MIN_BID'),dict(reserved=True)):
+            self.assertEqual(run(live_facts={**facts,url(4):dict(ref,**changes)})[0],original)
+
+    def test_refined_plan_preserves_matching_references_and_deduplicates_by_id(self):
+        from scanner import refine_reference_plan, listing_id
+        from unittest.mock import patch
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/toyota/m{345800+i}-aygo'
+        pending = dict(status='onvoldoende_vergelijkingen',sample_size=1)
+        car = dict(url=url(0),title='Toyota Aygo 1.0',seller_type='particulier',
+                   price_type='FIXED',price=1000,year=2011,mileage_km=112000,market_comparison=pending)
+        ref = dict(title=car['title'],seller_type='handelaar',price_type='FIXED',
+                   price=3500,year=2011,mileage_km=118000)
+        facts = {url(1):ref,url(2):dict(ref,year=2018),url(1)+'-nieuw':ref,url(3):ref}
+        with patch('scanner.market_comparison',return_value=pending):
+            plan, _, changes = refine_reference_plan([url(1),url(2)],0,set(facts),[car],
+                facts,facts,{}, {},datetime.now(timezone.utc).timestamp(),set(),set(),set())
+        self.assertEqual(changes,1)
+        self.assertEqual(plan,[url(1),url(3)])
+        self.assertEqual(len(set(map(listing_id, plan))),len(plan))
+
     def test_same_scan_reference_targets_are_new_safe_private_cars_only(self):
         from scanner import fresh_reference_targets
         from unittest.mock import patch
