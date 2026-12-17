@@ -383,7 +383,7 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
                 str(x[4].get('seller_name')).casefold().strip() for x in closest
                 if x[4].get('seller_name')}),
             'excluded_price_outliers': len(outliers), 'outlier_urls': [x[2] for x in outliers]}
-    if len(closest) < 3:
+    if not closest:
         return {**base, 'status': 'onvoldoende_vergelijkingen'}
     # Never infer a market value from unlike variants when the candidate
     # omits a distinguishing attribute (automatic vs manual, petrol vs diesel,
@@ -392,6 +392,8 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
                          ('transmission', 'transmissie'), ('body', 'carrosserie')):
         known_variants = {x[5].get(field) for x in closest if x[5].get(field)}
         if not ident.get(field) and len(known_variants) > 1:
+            if len(closest) < 3:
+                return {**base, 'status': 'onvoldoende_vergelijkingen'}
             return {**base, 'status': 'onvoldoende_variantgegevens',
                     'reason': f'{label.capitalize()} onbekend; vergelijkingen bevatten verschillende uitvoeringen',
                     'ambiguous_variant_field': field}
@@ -403,6 +405,10 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
          'checked_at': x[3].isoformat()} for x in closest[:6]]
     prices = sorted(x[1] for x in closest)
     spread = round(prices[-1]/prices[0], 2)
+    if len(closest) < 3:
+        # Keep individual asking prices available for inspection only.
+        # Do not compute a median, bid ceiling or profit for a thin sample.
+        return {**base, 'status': 'onvoldoende_vergelijkingen', 'high_price_dispersion': spread >= 2.5}
     strong = (len(closest) >= 5 and spread < 1.8
               and base['reference_named_seller_count'] >= 3
               and all(ident.get(k) and all(x[5].get(k) == ident[k]

@@ -504,6 +504,36 @@ class UnsentResearchCapTests(unittest.TestCase):
         self.assertFalse({'m'+str(85000+i) for i in range(5)} & ids)
 
 class PurchaseExportTests(unittest.TestCase):
+    def test_early_prices_do_not_unlock_a_valuation_or_bid(self):
+        from hunter_pro_export import candidate
+        stamp = datetime.now(timezone.utc).isoformat()
+        def export(n,**changes):
+            prices=[dict(listing_id='m30'+str(i),year=2010,mileage_km=130000,
+                         checked_at=stamp,price_eur=3250) for i in range(n)]
+            data=dict(status='onvoldoende_vergelijkingen',sample_size=n,comparable_observations=prices,
+                      comparable_urls=[URL.replace('m123',p['listing_id']) for p in prices])
+            return candidate(dict(url=URL,title='Opel Corsa',price_type='FIXED',price=1250,
+                year=2011,mileage_km=130000,seller_type='particulier',checked_at=stamp,
+                indicative_resale_eur=3000,trade_estimate=dict(resale_eur=3000,costs_eur=500,target_eur=500),
+                financial_tier='uitstekend',driving_minutes_from_almere=25,
+                market_comparison={**data,**changes}))
+        for count in (1,2):
+            c=export(count,median_asking_price_eur=3450)
+            self.assertEqual(len(c['comparable_urls']),count)
+            self.assertEqual(c['comparable_count'],count)
+            self.assertEqual(len(c['comparable_observations']),count)
+            self.assertIsNone(c['median_comparable_asking_price_eur'])
+            self.assertIsNone(c['indicative_resale_eur'])
+            self.assertNotIn('trade_estimate',c)
+            self.assertEqual(c['financial_tier'],'onderzoek')
+            self.assertEqual(c['deal_class'],'onderzoek')
+        for c in (export(0),export(3),export(1,sample_size=True),export(2,comparable_observations=[]),
+                  export(2,high_price_dispersion=True),export(2,ambiguous_variant_field='body'),
+                  export(1,comparable_urls=[URL]),export(2,status='onvoldoende_variantgegevens')):
+            self.assertEqual(c['comparable_count'],0)
+            self.assertEqual(c['comparable_urls'],[])
+            self.assertNotIn('comparable_observations',c)
+
     def test_comparables_export_only_linked_verified_numeric_observations(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)
