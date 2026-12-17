@@ -995,3 +995,38 @@ class PriceRegressionTests(unittest.TestCase):
         from scanner import parse_price_eur
         self.assertEqual(parse_price_eur("€ 2.450"), 2450)
         self.assertEqual(parse_price_eur("1.750,00"), 1750)
+
+
+class IncompleteValuationTests(unittest.TestCase):
+    def test_fill_distinct_fixed_price_groups_before_bids_and_spare_references(self):
+        from scanner import reference_check_order
+        def links(*numbers):
+            return [f'https://www.marktplaats.nl/v/auto-s/opel/m{n}-corsa' for n in numbers]
+        groups = [(1,False,links(1,2)), (2,True,links(3,4,5)), (1,True,links(6,7)),
+                  (3,True,links(8)), (2,True,links(6,9))]
+        self.assertEqual(reference_check_order(groups, 2),links(6,9))
+        self.assertEqual(reference_check_order(groups, 4),links(6,9,3,4))
+        self.assertEqual(reference_check_order(groups, 5),links(6,9,3,4,1))
+        self.assertEqual(reference_check_order(groups, 0),[])
+        mixed = reference_check_order(groups, 12)
+        self.assertEqual(len(mixed),len(set(mixed)))
+        self.assertEqual(set(mixed),set(links(*range(1,10))))
+
+    def test_do_not_spend_missing_comparable_slot_on_an_already_counted_listing(self):
+        import scanner
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/toyota/m{47010+i}-aygo'
+        now = datetime.now(timezone.utc)
+        common = dict(title='Toyota Aygo 1.0', year=2011, mileage_km=130000,
+                      price_type='FIXED', seller_type='particulier', price=1200)
+        pending = dict(status='onvoldoende_vergelijkingen', sample_size=2,
+                       comparable_urls=[url(1)+'-oude-titel', url(2)])
+        target = dict(common, url=url(0),market_comparison=pending)
+        links = {url(i):dict(common,mileage_km=130000+i*2000,price=3500) for i in range(5)}
+        choose=lambda cooldown:scanner.targeted_reference_links(
+            links, {'m47010':target}, {}, cooldown, now.timestamp(), limit=1, references_only=True)
+        self.assertEqual(choose({}),[url(3)])
+        self.assertEqual(choose({url(3)+'-nieuw':now.timestamp()+3600}),[url(4)])
+        self.assertEqual(choose({url(3):now.timestamp()+60,url(4):now.timestamp()+60}),[])
+        self.assertEqual(pending['sample_size'],2)
+        self.assertNotIn('trade_estimate',target)

@@ -1610,7 +1610,8 @@ def comparison_reference_targets(rows, now, limit=8):
         except (TypeError, ValueError, OverflowError):
             sample = 0
         needed = 3 - sample
-        candidates.append((needed, row.get('price_type') != 'FIXED', price, url, row))
+        candidates.append((row.get('price_type') != 'FIXED', needed, price, url,
+                           dict(row, market_comparison=comparison)))
     candidates.sort(key=lambda x: x[:4])
     selected = {}
     for _, _, _, url, row in candidates:
@@ -1649,8 +1650,45 @@ def fresh_reference_targets(links, facts, live_facts, checked_ids, delivered_ids
         comparison = market_comparison(row)
         if comparison.get('status') != 'onvoldoende_vergelijkingen':
             continue
-        targets.append((3 - comparison['sample_size'], row['price'], key, row))
+        targets.append((3 - comparison['sample_size'], row['price'], key,
+                        dict(row, market_comparison=comparison)))
     return {key: row for _, _, key, row in sorted(targets)[:limit]}
+
+
+def reference_check_order(groups, limit):
+    """Prioritize checks that could complete a three-ad comparison.
+
+    Reuse a single planned request across compatible targets. No proposed
+    link counts as market data until it passes the real detail checks.
+    """
+    chosen, used = [], set()
+    remaining = list(enumerate(groups))
+    while remaining and len(chosen) < limit:
+        best = None
+        for position, (needed, fixed, links) in remaining:
+            if not needed:
+                continue
+            additional = [u for u in links if listing_id(u) not in used]
+            missing = needed - (len(links) - len(additional))
+            if missing < 1 or missing > min(len(additional), limit-len(chosen)):
+                continue
+            rank = (not fixed, missing, position)
+            if best is None or rank < best[0]:
+                best = (rank, additional[:missing])
+        if not best:
+            break
+        for url in best[1]:
+            chosen.append(url)
+            used.add(listing_id(url))
+        remaining = [(n, group) for n, group in remaining if n != best[0][2]]
+    # Spare places still explore other candidates, including incomplete groups.
+    for url in interleave_search_results([links for _, _, links in groups]):
+        if len(chosen) >= limit:
+            break
+        if listing_id(url) not in used:
+            chosen.append(url)
+            used.add(listing_id(url))
+    return chosen
 
 
 def targeted_reference_links(facts, targets, history, cooldown, now_ts, limit=16,
@@ -1684,21 +1722,35 @@ def targeted_reference_links(facts, targets, history, cooldown, now_ts, limit=16
         ident, details = market_identity(target), vehicle_facts(target)
         if not details['year_detected'] or not details['mileage_km'] or details['vehicle_data_warnings']:
             continue
+        comparison = target.get('market_comparison')
+        if not isinstance(comparison, dict):
+            comparison = {}
+        # A previously counted ad can be refreshed separately, but a new
+        # title or slug does not make it an independent third comparable.
+        sample = comparison.get('sample_size')
+        observed = comparison.get('comparable_urls')
+        pending = (comparison.get('status') == 'onvoldoende_vergelijkingen'
+                   and type(sample) is int and 0 <= sample < 3)
+        counted = {listing_id(u) for u in observed if approved_listing_brand(u)} if (
+            pending and isinstance(observed, list) and len(observed) <= 12) else set()
         options = []
         for url, other, year, km in index.get((ident['brand'], ident['model']), []):
             if (any(ident[k] and other[k] and ident[k] != other[k] for k in
                     ('engine_l', 'fuel', 'transmission', 'body', 'performance_variant'))
                     or abs(year-details['year_detected']) > 2
                     or abs(km-details['mileage_km']) > 50000
+                    or listing_id(url) in counted
                     or listing_id(url) == listing_id(target.get('url'))):
                 continue
             distance = abs(year-details['year_detected'])*20000 + abs(km-details['mileage_km'])
             options.append((distance, url))
         if options:
-            groups.append(choose_detail_links(
+            choices = choose_detail_links(
                 [u for _, u in sorted(options)], history, cooldown, now_ts,
-                limit=4, cached_urls=cached_urls))
-    return interleave_search_results(groups)[:limit]
+                limit=4, cached_urls=cached_urls)
+            needed = 3 - len(counted) if pending and len(counted) == sample else None
+            groups.append((needed, target.get('price_type') == 'FIXED', choices))
+    return reference_check_order(groups, limit)
 
 
 def refine_reference_plan(plan, start, generic, checked_rows, facts, live_facts, history,
