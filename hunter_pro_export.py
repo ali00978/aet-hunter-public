@@ -181,7 +181,10 @@ def candidate(row,archive=False):
     ]
     refs = compar.get("comparable_urls")
     links = {}
-    if credible and isinstance(refs, list):
+    early = (fixed is not None and type(sample) is int and sample in (1, 2)
+             and compar.get('status') == 'onvoldoende_vergelijkingen'
+             and not compar.get('high_price_dispersion') and not compar.get('ambiguous_variant_field'))
+    if (credible or early) and isinstance(refs, list):
         for ref in refs[:12]:
             target = canonical(ref)
             if (target and target[0] != id_ and target[1].split("/")[5] == url.split("/")[5]
@@ -189,6 +192,11 @@ def candidate(row,archive=False):
                 links[target[0]] = target[1]
     result["comparable_urls"] = list(links.values())
     observations = reference_observations(compar, links, year, km, checked)
+    if early:
+        # Count only measurements that survived the URL, vehicle, age and
+        # price checks. An incomplete sample cannot carry a valuation.
+        result["comparable_urls"] = [links[r["listing_id"]] for r in observations]
+        result["comparable_count"] = len(observations)
     if observations:
         result["comparable_observations"] = observations
     evidence = row.get("trade_estimate")

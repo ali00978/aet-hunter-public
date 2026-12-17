@@ -71,6 +71,8 @@ class MarktplaatsTests(unittest.TestCase):
             comparison=next(r for r in json.loads(scanner.OUTPUT.read_text())
                             if r['url']==url(0))['market_comparison']
             self.assertEqual(comparison['sample_size'],2)
+            self.assertEqual(len(comparison['comparable_observations']),2)
+            self.assertNotIn(scanner.listing_id(url(3)),[r['listing_id'] for r in comparison['comparable_observations']])
             self.assertNotIn('median_asking_price_eur',comparison)
             self.assertEqual(json.loads(scanner.STATUS.read_text())['references_pending_price_check'],1)
             cards.clear()
