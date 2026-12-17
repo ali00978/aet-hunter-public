@@ -234,6 +234,35 @@ def encrypted_checkpoint(root, destination, token):
     os.replace(staged, dest)
 
 
+def report_marktplaats_window(env, now, claimed):
+    """Log the latest matching UTC slot, not a guessed GitHub queue time."""
+    slots = {"17 */2 * * *": ("hoofd", 17), "7 1-23/2 * * *": ("inhaal1", 67),
+             "41 1-23/2 * * *": ("inhaal2", 101)}
+    trigger, minute = slots.get(env.get("AET_MP_SCHEDULE"), ("onbekend", None))
+    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        trigger, minute = "handmatig", None
+    age = (int(now.timestamp()) // 60 - minute) % 120 if minute is not None else None
+    outcome = "start" if claimed else "overgeslagen"
+    print("marktplaats: productie=" + outcome + ", aanroep=" + trigger +
+          ", minuten_na_laatste_planning=" + (str(age) if age is not None else "onbekend"),
+          flush=True)
+    path = env.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        with Path(path).open("a", encoding="utf-8") as summary:
+            summary.write("### Marktplaats · " + now.strftime("%Y-%m-%d %H:%M UTC") + "\n\n")
+            summary.write("Aanroep **" + trigger + "**" +
+                          (" · " + str(age) + " min na het laatste bijbehorende tijdstip"
+                           if age is not None else "") + ".\n\n")
+            if not claimed:
+                summary.write("**Dubbele start overgeslagen.** Geen scan, overdracht of melding.\n\n")
+            else:
+                summary.write("Scan gestart. Controleer hieronder de ontvangst door AET Pro.\n\n")
+    except OSError:
+        print("marktplaats: workflowoverzicht_niet_beschikbaar", flush=True)
+
+
 def claim_marktplaats_window(root, now):
     """Share one slot across schedule, delayed jobs and manual recovery."""
     started = int(now.timestamp())
@@ -283,7 +312,10 @@ def execute(env=None, platform_runner=None):
                 "Encrypted state missing. Scheduled scans stopped; owner must inspect "
                 "cache retention and explicitly bootstrap before resuming")
         if platform == "marktplaats":
-            if not claim_marktplaats_window(root, datetime.now(timezone.utc)):
+            now = datetime.now(timezone.utc)
+            claimed = claim_marktplaats_window(root, now)
+            report_marktplaats_window(env, now, claimed)
+            if not claimed:
                 output = env.get("GITHUB_OUTPUT")
                 if output:
                     with Path(output).open("a", encoding="utf-8") as handle:

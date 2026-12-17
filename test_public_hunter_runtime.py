@@ -26,6 +26,19 @@ class StandaloneRuntimeTests(unittest.TestCase):
         self.assertTrue(messages[0].startswith("marktplaats: scan gestart"))
         self.assertNotIn("http", messages[0].lower())
 
+    def test_progress_respects_the_offline_buffer_and_silent_scanner(self):
+        import io, contextlib
+        output, sink = io.StringIO(), io.StringIO()
+        def silent_scan():
+            with contextlib.redirect_stdout(sink):
+                print("private")
+                return "ok"
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(runtime.run_scanner_with_progress(silent_scan), "ok")
+        self.assertIn("marktplaats: scan gestart", output.getvalue())
+        self.assertNotIn("private", output.getvalue())
+        self.assertEqual(sink.getvalue(), "private\n")
+
     def test_marktplaats_progress_cleans_up_even_on_error(self):
         from unittest.mock import patch
         with self.assertRaisesRegex(ValueError,"scanner failed"):
@@ -1749,6 +1762,33 @@ class RouteEvidenceLogTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 runtime.delivery_report([{},{}],{'scan_health':'ok'},receipts)
             self.assertIn("database_nieuw="+label,output.getvalue())
+
+    def test_receipt_summary_rejects_private_text_and_distinguishes_updates_from_new(self):
+        import io, contextlib
+        car = dict(price_type="advertised_fixed", seller_classification="particulier",
+                   mileage_km=123000, trade_estimate={"net_eur":-150},
+                   title="never-print-this", deal_class="never-print-this")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary"
+            response = {"notification":"stored","added":0,"updated":50,"unchanged":0,
+                        "push":{"sent":1,"failed":0,"secret":"never-print-this"}}
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                runtime.delivery_report([car]*50, {"scan_health":"ok", "search_pages_requested":36,
+                    "detail_pages_attempted":65, "requests_attempted_total":101}, [response], path)
+            self.assertIn("Nieuw in AET Pro: 0", output.getvalue())
+            self.assertIn("| Nieuw in AET Pro | 0 |", path.read_text())
+            self.assertIn("detailcontroles **65**", path.read_text())
+            self.assertIn("Onder het doel", path.read_text())
+            self.assertIn("| Pushdienst geaccepteerd | 1 |", path.read_text())
+            self.assertNotIn("never-print-this", path.read_text())
+            runtime.delivery_report([car], {"scan_health":"partial_errors"},
+                                    [{"added":"never-print-this","notification":"replay"}], path)
+            self.assertIn("| Nieuw in AET Pro | onbekend |", path.read_text())
+            self.assertIn("Onvolledige scan", path.read_text())
+            self.assertNotIn("never-print-this", path.read_text())
+            # A missing summary must not change synchronization or trigger a retry.
+            self.assertEqual(runtime.delivery_report([car], {}, [], tmp)["onderzoek"], 1)
 
     def test_pending_routes_logged_only_for_complete_priced_private_listings(self):
         import io, contextlib

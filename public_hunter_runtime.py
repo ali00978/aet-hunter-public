@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -88,8 +89,9 @@ def run_scanner_with_progress(scan, interval_seconds=120, emit=None):
     the scanner's selection/retry logic.
     """
     if emit is None:
+        stream = sys.stdout
         def emit(message):
-            os.write(1, (message + "\n").encode("utf-8"))
+            print(message, file=stream, flush=True)
     if not isinstance(interval_seconds, (int, float)) or interval_seconds <= 0:
         raise ValueError("Invalid heartbeat interval")
     stop = threading.Event()
@@ -334,7 +336,7 @@ def provider_status_label(status):
     return value if isinstance(value,str) and value in allowed else "unknown"
 
 
-def delivery_report(candidates, status, receipts):
+def delivery_report(candidates, status, receipts, summary_file=None):
     """Bounded public metrics only. A Worker receipt is not a phone receipt."""
     classes = ("uitstekend", "mogelijk", "onderzoek")
     counts = {k:0 for k in classes}
@@ -369,11 +371,13 @@ def delivery_report(candidates, status, receipts):
             print("marktplaats: " + field + "=" + str(n), flush=True)
     # A transport acknowledgment is distinct from new database rows.
     # An idempotent retry may have no import totals. Never fill gaps with zero.
+    new_rows = None
     keys = ("added", "updated", "unchanged")
     if (receipts and all(type(r.get(k)) is int and 0 <= r[k] <= 100
                          for r in receipts for k in keys)
             and sum(r[k] for r in receipts for k in keys) == len(candidates)):
-        print("marktplaats: database_nieuw=" + str(sum(r["added"] for r in receipts))
+        new_rows = sum(r["added"] for r in receipts)
+        print("marktplaats: database_nieuw=" + str(new_rows)
               + ", bijgewerkt=" + str(sum(r["updated"] for r in receipts))
               + ", ongewijzigd=" + str(sum(r["unchanged"] for r in receipts)), flush=True)
     else:
@@ -415,12 +419,43 @@ def delivery_report(candidates, status, receipts):
         else:
             print(summary, flush=True)
     priced = sum(c.get("price_type") == "advertised_fixed" for c in candidates)
-    if (len(complete) < 50 or not estimated or failed or (missing and candidates)
+    if summary_file:
+        # Only bounded counters may reach this public page. No titles, identifiers,
+        # external messages or addresses, even if a provider returns malformed data.
+        totals = safe_scan_counters(status)
+        volume = ("Zoekpagina’s **%d** · detailcontroles **%d** · aanvragen **%d**.\n\n" % tuple(totals)
+                  if totals else "")
+        rows = (("Overgedragen", len(candidates)), ("Nieuw in AET Pro", new_rows),
+                ("Vaste prijs", priced), ("Particulier met vaste prijs en km", len(complete)),
+                ("Met kostenraming", len(estimated)), ("Marge gehaald, rit onbekend", needs_route),
+                ("Uitstekend", counts["uitstekend"]), ("Mogelijk", counts["mogelijk"]),
+                ("Overig onderzoek", counts["onderzoek"]), ("Appmeldingen opgeslagen", confirmed),
+                ("Appmeldingen mislukt", failed), ("Pushdienst geaccepteerd", accepted),
+                ("Pushdienst geweigerd", rejected), ("Geen toestel", no_devices),
+                ("Pushbewijs ontbreekt", unverified + missing))
+        try:
+            with Path(summary_file).open("a", encoding="utf-8") as summary:
+                summary.write("#### AET Pro · ontvangst bevestigd\n\n" + volume)
+                summary.write("| Onderdeel | Aantal |\n|---|---:|\n")
+                for name, value in rows:
+                    summary.write("| " + name + " | " +
+                                  ("onbekend" if value is None else str(value)) + " |\n")
+                summary.write("\nWeergave op het toestel is onbekend.\n\n")
+                if status.get("scan_health") != "ok":
+                    summary.write("**Onvolledige scan.**\n\n")
+                if len(complete) < 50 or (new_rows is not None and new_rows < 50):
+                    summary.write("**Onder het doel van 50 relevante nieuwe advertenties.**\n\n")
+        except OSError:
+            print("marktplaats: workflowoverzicht_niet_beschikbaar", flush=True)
+    if (len(complete) < 50 or (new_rows is not None and new_rows < 50)
+            or not estimated or failed or (missing and candidates)
             or status.get("scan_health") != "ok"):
 
         # GitHub annotation only in the live job, never in offline test output.
         message = ("Marktplaats: " + str(len(candidates)) +
-                   " nieuwe bevestigde overdrachten, doel 50-100. Meldingsfouten: " + str(failed)
+                   " bevestigde overdrachten, doel 50-100. Nieuw in AET Pro: "
+                   + (str(new_rows) if new_rows is not None else "onbekend") +
+                   ". Meldingsfouten: " + str(failed)
                    + ". Vaste prijzen: " + str(priced)
                    + ". Particulier met vaste prijs en km: " + str(len(complete))
                    + ". Met kostenraming: " + str(len(estimated))
@@ -480,9 +515,11 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             except FileNotFoundError:
                 previous_marker = None
             try:
-                with open(os.devnull, "w", encoding="utf-8") as sink:
-                    with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-                        run_scanner_with_progress(scanner.main)
+                def quiet_scan():
+                    with open(os.devnull, "w", encoding="utf-8") as sink:
+                        with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                            return scanner.main()
+                run_scanner_with_progress(quiet_scan)
             finally:
                 # Keep restriction cooldown and history even if scanner fails.
                 persist()
@@ -760,7 +797,8 @@ def run_platform(platform, persist=lambda: None, reload=lambda: None, env=None):
             receipts.append(answer)
             total_sent += len(chunk)
         if platform == "marktplaats":
-            status["delivery_classes"] = delivery_report(candidates, status, receipts)
+            status["delivery_classes"] = delivery_report(
+                candidates, status, receipts, summary_file=env.get("GITHUB_STEP_SUMMARY"))
             status["new_deliveries_acknowledged"] = total_sent
             scanner.write_json_state(status_path, status)
             persist()

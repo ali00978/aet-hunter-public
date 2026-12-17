@@ -45,7 +45,7 @@ jobs:
       - name: Validate public code and offline regression tests
         run: |
           python public_guard.py
-          python run_offline_tests.py
+          python run_offline_tests.py --buffer
       - uses: actions/cache/restore@v4
         with:
           path: .aet-secure-state/state.enc
@@ -62,6 +62,7 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           AET_HUNTER_PLATFORM: marktplaats
+          AET_MP_SCHEDULE: ${{ github.event.schedule }}
           AET_PRO_SYNC_URL: ${{ secrets.AET_PRO_SYNC_URL }}
           AET_HUNTER_SYNC_TOKEN: ${{ secrets.AET_HUNTER_SYNC_TOKEN }}
         run: python -m ops.github.standalone_hunter_runner

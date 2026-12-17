@@ -165,6 +165,20 @@ class GithubStandaloneTests(unittest.TestCase):
                 self.assertTrue(gh.claim_marktplaats_window(root, at + timedelta(minutes=290)))
                 self.assertFalse(gh.claim_marktplaats_window(root, at + timedelta(minutes=324)))
 
+    def test_live_window_summary_has_allowlisted_timing_and_no_test_data(self):
+        at = datetime(2026, 12, 17, 0, 5, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "summary"
+            env = {"GITHUB_STEP_SUMMARY": str(path), "GITHUB_EVENT_NAME": "schedule"}
+            gh.report_marktplaats_window({**env, "AET_MP_SCHEDULE": "41 1-23/2 * * *"}, at, False)
+            self.assertIn("inhaal2", path.read_text())
+            self.assertIn("24 min", path.read_text())
+            self.assertIn("Geen scan, overdracht of melding", path.read_text())
+            gh.report_marktplaats_window({**env, "AET_MP_SCHEDULE": "private-data"}, at, True)
+            self.assertNotIn("private-data", path.read_text())
+            self.assertIn("onbekend", path.read_text())
+            gh.report_marktplaats_window({**env, "GITHUB_STEP_SUMMARY": scratch}, at, True)
+
     def test_scheduled_duplicate_never_calls_scanner_or_receiver(self):
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / "state.enc"
