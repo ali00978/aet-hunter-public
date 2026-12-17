@@ -1764,6 +1764,32 @@ def prune_superseded_search_reviews(previous, live_facts):
     return kept, len(previous) - len(kept)
 
 
+def record_search_price(signals, url, fact):
+    """Preserve conflicting public terms across duplicate cards and changed slugs.
+
+    Only used to pause an older fixed-price comparison. Card prices are
+    never written to price history or used as verified asking prices.
+    """
+    if not isinstance(fact, dict) or not approved_listing_brand(url):
+        return
+    kind, price = fact.get('price_type'), fact.get('price')
+    if kind in ('MIN_BID', 'FAST_BID', 'ON_REQUEST', 'SEE_DESCRIPTION'):
+        signals.setdefault(listing_id(url), set()).add(None)
+    elif kind == 'FIXED' and finite_numeric_state(price) and price > 0:
+        signals.setdefault(listing_id(url), set()).add(price)
+
+
+def pause_conflicting_references(merged, signals):
+    """A missing or repeated search card cannot clear a prior conflict."""
+    for key, prices in signals.items():
+        row = merged.get(key)
+        if not row or row.get('price_type') != 'FIXED':
+            continue
+        old = row.get('price')
+        if finite_numeric_state(old) and any(price != old for price in prices):
+            merged[key] = {**row, 'price_recheck_required': True}
+
+
 def prune_superseded_cached_reviews(previous, live_facts):
     """Never display yesterday's verified asking price over new public evidence.
 
@@ -3053,7 +3079,8 @@ def retain_recent_archive_records(records, limit=1200):
     groups = {}
     cutoff = datetime.now(timezone.utc).timestamp() - 21 * 86400
     for row in rows:
-        if sort_key(row)[0] < cutoff or row.get('price_type') != 'FIXED':
+        if (sort_key(row)[0] < cutoff or row.get('price_type') != 'FIXED'
+                or row.get('price_recheck_required')):
             continue
         price = row.get('price')
         if (isinstance(price, bool) or not isinstance(price, (int, float))
@@ -3614,6 +3641,7 @@ def main():
     # Separately record ALL current platform observations (also reserved ads).
     # The purchase selection is deduplicated; review invalidation is not.
     live_search_facts = {}
+    search_price_signals = {}
     listing_query = {}
     card_review_candidates = {}
     from hunter_pro_export import clearly_outside_almere_area
@@ -3691,6 +3719,7 @@ def main():
             structured_search_prices = search_structured_prices(page)
             facts = search_page_records(page.scripts)
             for observed, record in facts.items():
+                record_search_price(search_price_signals, observed, record)
                 if record.get('unavailable') or record.get('reserved'):
                     withdrawn_ids.add(listing_id(observed))
                 if listing_id(observed) not in withdrawn_ids or record.get('unavailable') or record.get('reserved'):
@@ -4346,6 +4375,9 @@ def main():
     old_by_id = dict(merged)
     invalidated_ids = {listing_id(u) for u in invalidated_urls}
     merged = {key: row for key, row in merged.items() if key not in invalidated_ids}
+    # Keep the old snapshot for the price history, outside the active
+    # comparisons. A successful detail check below replaces the entire row.
+    pause_conflicting_references(merged, search_price_signals)
     for row in results + comparison_only:
         key = listing_id(row['url'])
         previous_row = old_by_id.get(key, {})
@@ -4360,6 +4392,7 @@ def main():
         if previous_row:
             row['new_to_hunter'] = False
         merged[key] = row
+    pending_price_checks = {r['url'] for r in merged.values() if r.get('price_recheck_required')}
     archive = retain_recent_archive_records(merged.values())
     write_json_state(ARCHIVE, archive)
     # Re-evaluate after updating the reference archive, so this run's other
@@ -4404,7 +4437,8 @@ def main():
     if not isinstance(previous, list):
         previous = []
     current_urls = {row.get('url') for row in results}
-    older = recent_review_candidates(previous, archive, current_urls, invalidated_urls, datetime.now(timezone.utc))
+    older = recent_review_candidates(previous, archive, current_urls,
+                                     invalidated_urls | pending_price_checks, datetime.now(timezone.utc))
     older, cached_reviews_superseded_by_live_search = prune_superseded_cached_reviews(
         older, live_search_facts)
     cached_rescored = 0
@@ -4706,6 +4740,7 @@ def main():
         'last_checked_history_count': len(last_checked),
         'comparison_only_count': len(comparison_only),
         'comparison_archive_count': len(archive),
+        'references_pending_price_check': len(pending_price_checks),
         'comparison_archive_distinct_vehicle_models': len({
             (ident.get('brand'), ident.get('model'))
             for row in archive for ident in [market_identity(row)]
