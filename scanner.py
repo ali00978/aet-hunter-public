@@ -231,8 +231,21 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     """
     if (len(plan) != SEARCHES_PER_RUN or type(ready_backlog) is not int
             or not 0 <= ready_backlog < PRIVATE_DISCOVERY_TARGET or not isinstance(previous, dict)
-            or not expand_private_queries(previous) or not measured_budget_yield(previous)
-            or previous.get('run_time_limit_reached')):
+            or not expand_private_queries(previous) or previous.get('run_time_limit_reached')):
+        return []
+    metrics = previous.get('query_metrics')
+    if not isinstance(metrics, dict) or not SEARCHES_PER_RUN <= len(metrics) <= SEARCHES_PER_RUN + EXTRA_PRIVATE_LIMIT:
+        return []
+    counts = [_valid_fresh_query_counts(m) for m in metrics.values()]
+    if any(not c or c[0] > 250 for c in counts):
+        return []
+    # In a thin round a weak average on eight budget pages used to
+    # disable *all* extra discovery, including other models and years.
+    # Require real affordable supply, normal prior coverage and spare
+    # request capacity. Never expand after empty/malformed source data.
+    proven = measured_budget_yield(previous)
+    if not proven and (sum(c[2] for c in counts) < 1
+            or sum(q in PRIVATE_SEARCH_URLS for q in metrics) < 8):
         return []
     total, pages, details = (previous.get(k) for k in (
         'requests_attempted_total','search_pages_requested','detail_pages_attempted'))
@@ -249,24 +262,41 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     # Prefer new cohorts and previously productive ones. Do not repeat a
     # query from the preceding scan, or a recently measured dry page.
     choices = []
-    for index, term in enumerate(BUDGET_SEARCHES):
-        if term in plan or term in previous['query_metrics']:
+    pool = list(BUDGET_SEARCHES) + list(PRIVATE_MODEL_SEARCHES) + list(PRIVATE_YEAR_SEARCHES)
+    for index, term in enumerate(pool):
+        if term in plan or term in metrics:
             continue
-        hits = [(i, n[2]) for i, record in enumerate(recent)
-                if isinstance(record, dict)
-                and (n := _valid_fresh_query_counts(record.get(term))) and n[0] <= 250]
-        if hits and hits[-1][1] < 2:
-            continue
-        last, fresh = hits[-1] if hits else (-1, 0)
-        choices.append(((last, -fresh, (index-slot) % len(BUDGET_SEARCHES)),term))
-    # Spread the first pass across makes, then consider a second year.
-    result, makes = [], set()
-    for _, term in sorted(choices):
-        make = term.split()[1]
-        if make not in makes:
-            result.append(term)
-            makes.add(make)
-    result.extend(term for _,term in sorted(choices) if term not in result)
+        observations = [(i, record[term]) for i, record in enumerate(recent)
+                        if isinstance(record, dict) and term in record]
+        last, fresh, useful = -1, 0, 0
+        if observations:
+            last, latest = observations[-1]
+            n = _valid_fresh_query_counts(latest)
+            if not n or n[0] > 250:
+                continue
+            fresh = n[2]
+            verified = latest.get('fresh_priced_private_with_km')
+            if type(verified) is int and 0 <= verified <= min(n[0], MAX_PER_RUN):
+                useful = verified
+            if fresh < 2 and not useful:
+                continue
+        # Promote a search that delivered checked private km and a fixed
+        # price. Without that evidence prefer other models after a dry
+        # budget round, and give unseen queries a chance within each pool.
+        priority = ((term not in BUDGET_SEARCHES) if proven else (term in BUDGET_SEARCHES))
+        choices.append(((not useful, priority, last, -useful, -fresh,
+                         (index-slot) % len(pool)),term))
+    # Spread checks across makes without losing the better supported pool.
+    result = []
+    for tier in sorted({rank[:2] for rank, _ in choices}):
+        options = [q for rank, q in sorted(choices) if rank[:2] == tier]
+        makes = set()
+        for term in options:
+            make = term.split()[1]
+            if make not in makes:
+                result.append(term)
+                makes.add(make)
+        result.extend(term for term in options if term not in result)
     return result[:limit]
 
 
@@ -4487,15 +4517,26 @@ def main():
     write_json_state(HOTLIST, hotlist)
     # Attribute independently assessed opportunities to the search that found them.
     # This measures quality rather than merely how many links a query returns.
+    by_listing_id = {listing_id(url): term for url, term in listing_query.items()}
+    assessed_ids = set()
     for row in results:
-        term = listing_query.get(row.get('url')) or listing_query.get(
-            normalize_link(row.get('url') or ''))
+        key = listing_id(row.get('url'))
+        if key in assessed_ids:
+            continue
+        assessed_ids.add(key)
+        term = by_listing_id.get(key)
         if term is None:
             continue
         metrics = query_metrics.get(term)
         if not metrics:
             continue
         metrics['details_assessed'] = metrics.get('details_assessed', 0) + 1
+        if (key not in checked_listing_ids_at_start and 'marktplaats:' + key not in delivered_to_pro
+                and row.get('price_type') == 'FIXED' and seller_evidence(row)['seller_type'] == 'particulier'
+                and type(row.get('mileage_km')) is int and 0 < row['mileage_km'] <= MAX_PURCHASE_MILEAGE_KM
+                and not clearly_outside_almere_area(row.get('location'))
+                and not unsafe_for_purchase_shortlist(row)):
+            metrics['fresh_priced_private_with_km'] = metrics.get('fresh_priced_private_with_km', 0) + 1
         comparison = row.get('market_comparison') or {}
         if (comparison.get('status') == 'indicatieve_vraagprijzen'
                 and (row.get('actionable_lead') or row.get('watchlist_tier') == 'sterke_prijsafwijking_controleren')):
@@ -4512,6 +4553,9 @@ def main():
         'withdrawn_on_search': len(withdrawn_ids),
         'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
             if 'marktplaats:' + k in delivered_to_pro)[:80],
+        'extra_private_planned': len(extra_terms),
+        'extra_private_checked_with_km': sum(m.get('fresh_priced_private_with_km', 0)
+                                            for q,m in query_metrics.items() if q in extra_terms),
         'extra_private_searches': sum(q in extra_terms for q in query_metrics),
         'extra_private_fresh': sum(m.get('unseen_affordable_private_cards', 0)
                                    for q, m in query_metrics.items() if q in extra_terms),
