@@ -24,5 +24,7 @@ suite = unittest.defaultTestLoader.loadTestsFromNames(
      "test_github_standalone", "test_hunter_delivery_delta", "test_facebook_live_once",
      "test_facebook_recover_existing", "test_facebook_quality_replay"]
 )
-result = unittest.TextTestRunner(verbosity=2).run(suite)
+# Keep successful synthetic scans out of the production Marktplaats log.
+# Failed cases retain their captured output and a nonzero exit status.
+result = unittest.TextTestRunner(verbosity=2, buffer="--buffer" in sys.argv[1:]).run(suite)
 sys.exit(0 if result.wasSuccessful() else 1)
