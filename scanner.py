@@ -425,6 +425,13 @@ def private_followup_page(term, page, history):
         data = snapshot.get(term) if isinstance(snapshot, dict) else None
         if not isinstance(data, dict) or data.get('http_status') != 200:
             continue
+        # Exploration rotates a limited number of pagination slots. An
+        # intervening first-page-only scan has no evidence about page two.
+        # Keep the most recent actual follow-up, including a productive or
+        # malformed one (never cherry-pick an older dry result).
+        if not any(key in data for key in ('followup_page', 'second_page_unique_listing_cards',
+                                           'second_page_unseen_affordable_cards')):
+            continue
         page_no = data.get('followup_page', 2)
         fresh = data.get('second_page_unseen_affordable_cards')
         seen = data.get('second_page_unique_listing_cards')

@@ -1338,6 +1338,31 @@ class AcquisitionRecoveryTests(unittest.TestCase):
         self.assertEqual(depth(2)[0],2)
         self.assertIsNone(scanner.private_followup_page(term,scanner.parse(''),[]))
 
+    def test_first_page_only_does_not_erase_the_latest_measured_followup(self):
+        term = 'particulier opel corsa'
+        html = ''.join(f'<a class="hz-PaginationLink" aria-label="Pagina {p}">{p}</a>' for p in (2, 3, 4))
+        page = scanner.parse(html)
+        def record(depth, fresh):
+            return {term: dict(http_status=200, followup_page=depth,
+                         second_page_unique_listing_cards=20, second_page_unseen_affordable_cards=fresh)}
+        first = {term: dict(http_status=200, unique_cards_seen=18,
+                            affordable_private_cards=3, unseen_affordable_private_cards=1)}
+        def selected(*history):
+            return scanner.private_followup_page(term, page, list(history))
+        self.assertEqual(selected(record(2, 1), first, first),
+                         (3, scanner.public_search_url(term)+'p/3/'))
+        self.assertEqual(selected(record(3, 0), first)[0], 4)
+        self.assertEqual(selected(record(2, 0), record(2, 6), first)[0], 2)
+        self.assertEqual(selected(record(2, 1), record(3, True), first)[0], 2)
+        self.assertEqual(selected(record(2, 1), *([first] * 7))[0], 2)
+        self.assertEqual(selected(record(4, 0), first)[0], 2)
+        self.assertEqual(selected(first)[0], 2)
+        disabled = scanner.parse(html.replace('aria-label="Pagina 3"',
+                                              'aria-label="Pagina 3" aria-disabled="true"'))
+        self.assertEqual(scanner.private_followup_page(term, disabled, [record(2, 1), first])[0], 2)
+        self.assertIsNone(scanner.private_followup_page(term, scanner.parse(''), [record(2, 1), first]))
+        self.assertIsNone(scanner.private_followup_page("opel corsa", page, [record(2, 1), first]))
+
     def test_only_explicit_detail_reservation_is_withdrawal_evidence(self):
         for flag in (True, False, None, 'false', 'true', 1, [], {}):
             with self.subTest(flag=flag), patch.object(scanner, 'public_listing_config',
