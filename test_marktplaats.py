@@ -22,6 +22,53 @@ def vehicle(url=URL, price=1250, **fields):
             'offers': {'price': price, 'priceCurrency': 'EUR'}, **fields}
 
 class MarktplaatsTests(unittest.TestCase):
+    def test_scan_replans_after_seller_confirmation_within_original_limits(self):
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/opel/m{345620+i}-corsa'
+        def record(i):
+            return dict(url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+                        price=1250 if not i else 3700, mileage_km=130000,
+                        seller_type='onbekend' if not i else 'handelaar',
+                        year=2011 if not i or i>=38 else 2017, description='Nette auto. '*25,
+                        description_source='pagina_tekst')
+        cards = {url(i):record(i) for i in range(41)}
+        for seller in ('particulier','onbekend'):
+            with self.subTest(seller=seller), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+                def fetch(link):
+                    calls.append(link)
+                    return "<html></html>",link,200
+                def extract(_,listing_url):
+                    row = dict(cards[listing_url])
+                    if listing_url==url(0):
+                        row['seller_type']=seller
+                    return row
+                with contextlib.chdir(tmp), contextlib.redirect_stdout(io.StringIO()), \
+                        patch.object(scanner,'fetch',side_effect=fetch), patch.object(scanner.time,'sleep') as delay, \
+                        patch.object(scanner,'search_page_records',return_value=cards), \
+                        patch.object(scanner,'extract_fields',side_effect=extract), \
+                        patch.object(scanner,'fixed_reference_discovery_links',return_value=[url(i) for i in range(1,13)]):
+                    scanner.main()
+                    stats=json.loads(Path('marktplaats_status.json').read_text())
+                    detail=[u for u in calls if '/v/' in u]
+                    self.assertLessEqual(len(calls),scanner.MAX_TOTAL_REQUESTS)
+                    self.assertEqual(len(detail),len(set(detail)))
+                    self.assertEqual(detail[0],url(0))
+                    self.assertLessEqual(len(detail),scanner.REFERENCE_DETAIL_CAP+1)
+                    self.assertGreaterEqual(delay.call_count,len(detail))
+                    self.assertEqual(stats['fresh_reference_targets'],0)
+                    if seller=='particulier':
+                        self.assertGreater(stats['verified_reference_replacements'],0)
+                        self.assertEqual(stats['verified_reference_targets'],1)
+                        self.assertEqual(len(set(detail)&{url(i) for i in range(38,41)}),3)
+                        rows=json.loads(Path('marktplaats_proefresultaten.json').read_text())
+                        comparison=next(r for r in rows if r['url']==url(0))['market_comparison']
+                        self.assertEqual(comparison['sample_size'],3)
+                        self.assertEqual(comparison['status'],'indicatieve_vraagprijzen')
+                        self.assertFalse(comparison['verified_sale_prices'])
+                    else:
+                        self.assertEqual(stats['verified_reference_replacements'],0)
+
     def test_public_variant_attributes_are_planning_hints_without_private_text(self):
         def read(**updates):
             row=dict(vipUrl=URL, title='Opel Corsa 1.2',
