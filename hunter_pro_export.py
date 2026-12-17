@@ -47,6 +47,39 @@ def clearly_outside_almere_area(location):
     city = re.sub(r"\s*\([^()]{1,24}\)\s*$", "", city).strip()
     return city in DEFINITELY_TOO_FAR
 
+def reference_observations(comparison, links, year, km, checked):
+    """Export only numeric facts for the actual linked, accepted references."""
+    records = comparison.get("comparable_observations")
+    if not links or not isinstance(records, list) or not year or not km:
+        return []
+    anchor = datetime.fromisoformat(checked)
+    observations = {}
+    seen = set()
+    for row in records[:12]:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("listing_id")
+        if not isinstance(key, str) or key not in links:
+            continue
+        if key in seen:
+            observations.pop(key, None)
+            continue
+        seen.add(key)
+        price, y, mileage = row.get("price_eur"), row.get("year"), row.get("mileage_km")
+        stamp = date(row.get("checked_at"))
+        if (not amount(price) or not 350 <= price <= 12000 or round(price, 2) != price
+                or type(y) is not int or not 1950 <= y <= 2030 or abs(y-year) > 2
+                or type(mileage) is not int or not 0 < mileage <= 1000000 or abs(mileage-km) > 50000
+                or not stamp):
+            continue
+        # A reference may be checked after its target within this same run.
+        age = (anchor - datetime.fromisoformat(stamp)).total_seconds()
+        if -1200 <= age <= 21*86400:
+            observations[key] = {"listing_id": key, "price_eur": price,
+                                 "year": y, "mileage_km": mileage, "checked_at": stamp}
+    return [observations[key] for key in links if key in observations]
+
+
 def candidate(row,archive=False):
     if not isinstance(row,dict) or row.get("reserved") or row.get("unavailable") or row.get("severe_technical_risk"):return None
     minutes = row.get("driving_minutes_from_almere")
@@ -155,6 +188,9 @@ def candidate(row,archive=False):
                     and len(links) < min(6, sample)):
                 links[target[0]] = target[1]
     result["comparable_urls"] = list(links.values())
+    observations = reference_observations(compar, links, year, km, checked)
+    if observations:
+        result["comparable_observations"] = observations
     evidence = row.get("trade_estimate")
     if (fixed and credible and isinstance(evidence, dict) and not archive
             and not row.get("not_rechecked_this_run")

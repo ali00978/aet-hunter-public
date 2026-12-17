@@ -345,7 +345,7 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
         key = listing_id(url)
         if not url or key == listing_id(item.get('url')):
             continue
-        candidate = (abs(y-year)*20000 + abs(k-km), price, url, checked, row, other)
+        candidate = (abs(y-year)*20000 + abs(k-km), price, url, checked, row, other, rd)
         if key not in matches or checked > matches[key][3]:
             matches[key] = candidate
     # A dealership with many near-identical listings must not dominate
@@ -395,6 +395,12 @@ def market_comparison(item, reference_path='marktplaats_vergelijkingen.json', al
             return {**base, 'status': 'onvoldoende_variantgegevens',
                     'reason': f'{label.capitalize()} onbekend; vergelijkingen bevatten verschillende uitvoeringen',
                     'ambiguous_variant_field': field}
+    # Keep the evidence aligned with the final sample after exclusions,
+    # dealer caps and outlier removal. No seller strings or advert copy.
+    base['comparable_observations'] = [
+        {'listing_id': listing_id(x[2]), 'price_eur': x[1],
+         'year': x[6]['year_detected'], 'mileage_km': x[6]['mileage_km'],
+         'checked_at': x[3].isoformat()} for x in closest[:6]]
     prices = sorted(x[1] for x in closest)
     spread = round(prices[-1]/prices[0], 2)
     strong = (len(closest) >= 5 and spread < 1.8
