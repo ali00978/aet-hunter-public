@@ -22,6 +22,74 @@ def vehicle(url=URL, price=1250, **fields):
             'offers': {'price': price, 'priceCurrency': 'EUR'}, **fields}
 
 class MarktplaatsTests(unittest.TestCase):
+    def test_only_structured_contradictions_pause_price_evidence(self):
+        old = dict(url=URL,price_type='FIXED',price=2800)
+        signals = {}
+        for price in (None,True,0,-1,'1500',[],10**500,float('nan'),float('inf'),2800):
+            scanner.record_search_price(signals,URL,dict(price_type='FIXED',price=price))
+        scanner.record_search_price(signals,URL,dict(price=1600))
+        scanner.record_search_price(signals,URL.replace('www.marktplaats.nl','example.org'),
+                                    dict(price_type='FIXED',price=1600))
+        records = {'m123': old}
+        scanner.pause_conflicting_references(records,signals)
+        self.assertEqual(records,{'m123':old})
+        for change in (dict(price_type='FIXED',price=2799.99),dict(price_type='FIXED',price=4300),
+                       dict(price_type='ON_REQUEST'),dict(price_type='MIN_BID',price=2800),
+                       dict(price_type='FAST_BID'),dict(price_type='SEE_DESCRIPTION')):
+            signals = {}
+            scanner.record_search_price(signals,URL+'-new',change)
+            scanner.record_search_price(signals,URL,old)
+            records = {'m123':old}
+            scanner.pause_conflicting_references(records,signals)
+            self.assertTrue(records['m123']['price_recheck_required'])
+            self.assertEqual(records['m123']['price'],2800)
+            self.assertNotIn('price_recheck_required',old)
+
+    def test_conflicting_card_cannot_keep_old_reference_or_restore_it_on_next_scan(self):
+        def url(i):
+            return f'https://www.marktplaats.nl/v/auto-s/opel/m{345640+i}-corsa'
+        now = datetime.now(timezone.utc)
+        def record(i):
+            return dict(url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+                        price=1250 if not i else 3700, mileage_km=130000,
+                        seller_type='particulier', checked_at=now.isoformat(),
+                        year=2011, description='Nette auto. '*25, description_source='pagina_tekst')
+        cards = {url(0):record(0),url(3):dict(record(3),price=3200)}
+        calls = []
+        def fetch(link):
+            calls.append(link)
+            return "<html></html>",link,200
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp), \
+                contextlib.redirect_stdout(io.StringIO()), patch.object(scanner,'fetch',side_effect=fetch), \
+                patch.object(scanner.time,'sleep'), patch.object(scanner,'search_page_records',return_value=cards), \
+                patch.object(scanner,'extract_fields',side_effect=lambda _,listing_url:dict(cards[listing_url])):
+            scanner.ARCHIVE.write_text(json.dumps([record(i) for i in range(1,4)]))
+            scanner.COOLDOWN.write_text(json.dumps({url(3):now.timestamp()+3600}))
+            self.assertEqual(scanner.market_comparison(record(0))['sample_size'],3)
+            scanner.main()
+            self.assertNotIn(url(3),calls)
+            comparison=next(r for r in json.loads(scanner.OUTPUT.read_text())
+                            if r['url']==url(0))['market_comparison']
+            self.assertEqual(comparison['sample_size'],2)
+            self.assertNotIn('median_asking_price_eur',comparison)
+            self.assertEqual(json.loads(scanner.STATUS.read_text())['references_pending_price_check'],1)
+            cards.clear()
+            scanner.main()
+            self.assertEqual(scanner.market_comparison(record(0))['sample_size'],2)
+            old=next(r for r in json.loads(scanner.ARCHIVE.read_text()) if r['url']==url(3))
+            self.assertEqual(old['price'],3700)
+            scanner.COOLDOWN.write_text('{}')
+            cards[url(3)]=dict(record(3),price=3200)
+            scanner.main()
+            self.assertEqual(calls.count(url(3)),1)
+            new=next(r for r in json.loads(scanner.ARCHIVE.read_text()) if r['url']==url(3))
+            self.assertEqual(new['previous_price_eur'],3700)
+            self.assertEqual(new['price'],3200)
+            restored=scanner.market_comparison(record(0))
+            self.assertEqual(restored['sample_size'],3)
+            self.assertEqual(restored['lowest_asking_price_eur'],3200)
+            self.assertEqual(json.loads(scanner.STATUS.read_text())['references_pending_price_check'],0)
+
     def test_scan_replans_after_seller_confirmation_within_original_limits(self):
         def url(i):
             return f'https://www.marktplaats.nl/v/auto-s/opel/m{345620+i}-corsa'

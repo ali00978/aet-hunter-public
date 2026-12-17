@@ -270,7 +270,7 @@ def reference_index(path):
         return {}
     index = {}
     for row in rows if isinstance(rows, list) else []:
-        if (not isinstance(row, dict) or
+        if (not isinstance(row, dict) or row.get('price_recheck_required') or
                 not approved_listing_brand(row.get('url'))):
             continue
         info = identity(row)

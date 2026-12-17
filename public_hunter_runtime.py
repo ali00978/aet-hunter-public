@@ -361,6 +361,7 @@ def delivery_report(candidates, status, receipts, summary_file=None):
                   "fresh_reference_targets", "fresh_reference_checks_planned",
                   "verified_reference_targets", "verified_reference_replacements",
                   "comparable_candidates", "comparison_pending", "comparison_archive_count",
+                  "references_pending_price_check",
                   "cost_supported_cards", "extra_private_planned", "extra_private_searches",
                   "extra_private_fresh", "extra_private_checked_with_km",
                   "extra_model_year_searches", "extra_model_year_checked_with_km",
