@@ -1682,3 +1682,65 @@ class BudgetRotationTests(unittest.TestCase):
                 [other],[[other,URL]],{},{},1000,facts,set(),1,priorities={URL:(-6,1100)})
         self.assertEqual(result,[URL])
         self.assertNotIn('trade_estimate',car)
+
+
+class ControlledPaginationTests(unittest.TestCase):
+    def record(self, hits, checked=6):
+        return dict(http_status=200, unique_cards_seen=35, affordable_private_cards=8,
+                    unseen_affordable_private_cards=6, followup_page=2,
+                    second_page_unique_listing_cards=16, second_page_unseen_affordable_cards=5,
+                    parsed_details=checked, new_details_assessed=checked, new_budget_private_with_km=hits,
+                    second_page_new_details=checked, second_page_new_budget_private_with_km=hits)
+
+    def test_confirmed_private_pages_win_over_unconverted_cheap_cards(self):
+        queries = ['particulier opel', 'particulier renault', 'particulier toyota', 'fiat panda']
+        failed, real = self.record(0), self.record(4)
+        failed['second_page_unseen_affordable_cards'] = 6
+        history = [{queries[0]:failed, queries[1]:real}]
+        self.assertEqual(scanner.select_second_page_queries(queries, history, 1), {1})
+        self.assertEqual(len(scanner.select_second_page_queries(queries, history, 3)), 3)
+        self.assertEqual(scanner.checked_query_yield(self.record(0, 0), True), None)
+        self.assertEqual(scanner.checked_query_yield(self.record(0)), (6, 0))
+        for key, value in (('new_details_assessed', True), ('new_budget_private_with_km', 10),
+                           ('second_page_new_details', 5000), ('second_page_new_budget_private_with_km', 5),
+                           ('second_page_unique_listing_cards', 1), ('http_status', 429),
+                           ('unique_cards_seen', 300), ('parsed_details', None)):
+            self.assertIsNone(scanner.checked_query_yield({**real,key:value}, True))
+
+    def test_only_real_unspent_followup_is_reused_once(self):
+        empty = scanner.parse('')
+        page = scanner.parse('<a class="hz-PaginationLink" aria-label="Pagina 2">2</a>')
+        budget = 0
+        for term, controls, planned, expected in (
+                ('particulier toyota', empty, True, False),
+                ('opel corsa', page, False, False),
+                ('particulier opel', empty, False, False),
+                ('particulier opel', page, True, True),
+                ('particulier renault', page, False, True),
+                ('particulier peugeot', page, False, False)):
+            route, budget = scanner.followup_request(term, controls, [], planned, budget)
+            self.assertEqual(bool(route), expected)
+            if route:
+                self.assertEqual(route, (2, scanner.public_search_url(term)+'p/2/'))
+            self.assertGreaterEqual(budget, 0)
+        self.assertEqual(budget, 0)
+
+    def test_followup_counts_exclude_known_unconfirmed_and_rejected_ads(self):
+        row = dict(url='https://www.marktplaats.nl/v/auto-s/opel/m1234567890-corsa',
+                   title='Opel Corsa', price_type='FIXED', price=3000, mileage_km=330000,
+                   seller_type='particulier', location='Almere')
+        self.assertTrue(scanner.verified_purchase_observation(row))
+        for patch in (dict(price=3001), dict(price=float('nan')), dict(price_type='MIN_BID'),
+                      dict(seller_type='handelaar'), dict(mileage_km=330001),
+                      dict(mileage_km=True), dict(location='Groningen'), dict(reserved=True),
+                      dict(driving_minutes_from_almere=91),dict(unavailable=True),
+                      dict(description='motor kapot')):
+            self.assertFalse(scanner.verified_purchase_observation({**row, **patch}), patch)
+        metrics = {'term':self.record(0, 0)}
+        keys = set('abcdef')
+        scanner.record_query_checks(metrics, dict.fromkeys(keys,'term'), keys,
+                                    dict.fromkeys('abcd', row), set('abcef'),
+                                    {'b'}, {'marktplaats:c'})
+        self.assertEqual(scanner.checked_query_yield(metrics['term']), (4, 2))
+        self.assertEqual(scanner.checked_query_yield(metrics['term'], True), (3, 1))
+        self.assertEqual(metrics['term']['fresh_priced_private_with_km'], 2)

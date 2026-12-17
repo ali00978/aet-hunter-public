@@ -1344,11 +1344,89 @@ def adaptive_discovery_variant_count(previous, backlog_ready, ceiling=VALUE_SEAR
     return default
 
 
+def verified_purchase_observation(row):
+    """A positive acquisition signal is not a profit or route confirmation."""
+    from hunter_pro_export import clearly_outside_almere_area
+    if (not isinstance(row, dict) or not approved_listing_brand(row.get('url'))
+            or row.get('price_type') != 'FIXED' or research_entry_price(row) is None
+            or type(row.get('mileage_km')) is not int
+            or not 0 < row['mileage_km'] <= MAX_PURCHASE_MILEAGE_KM
+            or clearly_outside_almere_area(row.get('location'))
+            or seller_evidence(row)['seller_type'] != 'particulier'):
+        return False
+    minutes = row.get('driving_minutes_from_almere')
+    if minutes is not None and (not finite_numeric_state(minutes) or not 0 <= minutes <= 90):
+        return False
+    return not unsafe_for_purchase_shortlist(row)
+
+
+def checked_query_yield(record, followup=False):
+    """Only trust new, internally consistent fixed-price measurements.
+
+    Older caches did not attribute rejected details to their source page.
+    Never infer zero conversions from an unmeasured page.
+    """
+    counts = _valid_fresh_query_counts(record)
+    if not counts or not 1 <= counts[0] <= 250:
+        return None
+    checked = record.get('new_details_assessed')
+    useful = record.get('new_budget_private_with_km')
+    examined = record.get('parsed_details')
+    if (not all(type(n) is int for n in (checked, useful, examined))
+            or not 0 <= useful <= checked <= examined <= min(MAX_PER_RUN, counts[0])):
+        return None
+    if followup:
+        n = record.get('second_page_new_details')
+        hits = record.get('second_page_new_budget_private_with_km')
+        cards = record.get('second_page_unique_listing_cards')
+        if (not all(type(v) is int for v in (hits, n, cards))
+                or not 0 <= hits <= n <= checked or not n <= cards <= 250
+                or hits > useful or useful-hits > checked-n):
+            return None
+        return (n, hits) if n else None
+    return (checked, useful) if checked else None
+
+
+def record_query_checks(metrics, discovered, parsed, accepted, followups, previous, delivered):
+    """Count each parsed ID once. Include rejected prices and bids in the
+    denominator, but never treat a network or parsing error as a bad car.
+    The key is the first discovery source, not a seller's editable URL slug.
+    """
+    for key in parsed:
+        row = metrics.get(discovered.get(key))
+        if not row or 'new_details_assessed' not in row:
+            continue
+        row['parsed_details'] = row.get('parsed_details', 0) + 1
+        if key in previous or 'marktplaats:' + key in delivered:
+            continue
+        row['new_details_assessed'] += 1
+        followup = key in followups and 'followup_page' in row
+        if followup:
+            row['second_page_new_details'] += 1
+        if verified_purchase_observation(accepted.get(key)):
+            row['new_budget_private_with_km'] += 1
+            row['fresh_priced_private_with_km'] = row['new_budget_private_with_km']
+            if followup:
+                row['second_page_new_budget_private_with_km'] += 1
+
+
+def followup_request(term, page, history, allocated, carry):
+    """Recycle only an unused slot, never a failed, blocked or sent request."""
+    private = term in PRIVATE_SEARCH_URLS
+    if not allocated and not (carry > 0 and private):
+        return None, carry
+    chosen = private_followup_page(term, page, history)
+    if not chosen:
+        url = second_search_page_url(term, page)
+        chosen = (2, url) if url else None
+    return chosen, carry + int(allocated) - int(bool(chosen))
+
+
 def select_second_page_queries(queries, metric_history, page_limit=None):
     """Give scarce page-two requests to searches producing affordable cars.
 
-    Only previous search-card observations are used. Never equate page counts,
-    dealer stock, or prices above the buy budget with profitable opportunities.
+    Combine historical affordable supply with confirmed private, in-budget
+    detail yield. Retain the old card score when details have not been checked.
     Keep exploratory pagination on other models to avoid selection lock-in.
     """
     page_limit = min(len(queries), page_limit if page_limit is not None
@@ -1358,26 +1436,32 @@ def select_second_page_queries(queries, metric_history, page_limit=None):
     scores = []
     history = metric_history[-7:] if isinstance(metric_history, list) else []
     for index, query in enumerate(queries):
-        observations, page_two = [], []
+        observations, page_two, verified, verified_two = [], [], [], []
         for snapshot in history:
             if not isinstance(snapshot, dict):
                 continue
             record = snapshot.get(query)
             if not isinstance(record, dict) or record.get('http_status') != 200:
                 continue
+            checked = checked_query_yield(record)
+            followup = checked_query_yield(record, followup=True)
+            if checked:
+                verified.append(checked)
+            if followup:
+                verified_two.append(followup)
             # Invalid/provider-corrupt metrics must not award enormous
             # scores or crash a real scan. Exclude bool and impossible counts.
             seen = record.get('unique_cards_seen')
             affordable = record.get('affordable_private_cards')
             unseen = record.get('unseen_affordable_private_cards')
             if (all(type(n) is int for n in (seen, affordable, unseen))
-                    and 0 <= unseen <= affordable <= seen):
+                    and 0 <= unseen <= affordable <= seen <= 250):
                 # Already delivered cheap cars are not new opportunities.
                 observations.append(unseen / (seen + 5))
             unique = record.get('second_page_unique_listing_cards')
             fresh = record.get('second_page_unseen_affordable_cards')
             if (type(unique) is int and type(fresh) is int
-                    and 0 <= fresh <= unique):
+                    and 0 <= fresh <= unique <= 250):
                 page_two.append(fresh / (unique + 5))
         if observations or page_two:
             # Newest three successful samples matter more than stale 7-run
@@ -1386,7 +1470,13 @@ def select_second_page_queries(queries, metric_history, page_limit=None):
             base = sum(recent) / len(recent) if recent else 0
             recent_second = page_two[-3:]
             extra = sum(recent_second) / len(recent_second) if recent_second else 0
-            scores.append((base + 4 * extra, index))
+            # A small sample gets a small vote. Repeated false positives
+            # damp the page score; no details is different from zero hits.
+            def blend(card_rate, samples):
+                checked = sum(n for n, _ in samples[-3:])
+                hits = sum(n for _, n in samples[-3:])
+                return (5 * card_rate + hits) / (5 + checked) if checked else card_rate
+            scores.append((blend(base, verified) + 4 * blend(extra, verified_two), index))
     # Use at most 70% exploitation and leave the rest to rotated exploration.
     exploit = min(len(scores), max(1, int(page_limit * .7)))
     chosen = {i for score, i in sorted(scores, key=lambda x: (-x[0], x[1]))[:exploit]
@@ -3650,6 +3740,8 @@ def main():
     live_search_facts = {}
     search_price_signals = {}
     listing_query = {}
+    followup_listing_ids = set()
+    unused_followups = recycled_followups = 0
     card_review_candidates = {}
     from hunter_pro_export import clearly_outside_almere_area
     query_metrics = {}
@@ -3682,12 +3774,20 @@ def main():
             page = parse(html)
             second_page_ids = set()
             second_page_fetched = False
-            if query_index in selected_second_pages:
-                followup = private_followup_page(term, page, metric_history)
-                depth, next_url = followup or (2, second_search_page_url(term, page))
+            allocated = query_index in selected_second_pages
+            # Never paginate spare searches. A missing page control can
+            # transfer a slot to a later ordinary private category only.
+            followup = None
+            if term not in extra_terms:
+                followup, unused_followups = followup_request(
+                    term, page, metric_history, allocated, unused_followups)
+            if followup:
+                depth, next_url = followup
                 if next_url and time.monotonic() - started + REQUEST_DELAY_SECONDS < MAX_RUN_SECONDS:
                     time.sleep(REQUEST_DELAY_SECONDS)
                     search_requests += 1
+                    if not allocated:
+                        recycled_followups += 1
                     try:
                         more = fetch_optional_search_page(next_url, term in PRIVATE_SEARCH_URLS)
                     except (HTTPError, URLError, TimeoutError, OSError) as exc:
@@ -3950,6 +4050,8 @@ def main():
                                   if signals['mileage_km'] is not None else {})
                     })
                     listing_query[link] = term
+                    if listing_id(link) in second_page_ids:
+                        followup_listing_ids.add(listing_id(link))
                     query_links.append(link)
                     new += 1
                     if new >= PER_QUERY:
@@ -3960,6 +4062,7 @@ def main():
             per_brand[term] = new
             query_metrics[term] = {'http_status': status, 'eligible_links': new,
                                    'unique_cards_seen': seen_on_page,
+                                   'new_details_assessed': 0, 'new_budget_private_with_km': 0,
                                    'priced_cards': priced_on_page,
                                    'affordable_private_cards': affordable_private_on_page,
                                    'unseen_affordable_private_cards': unseen_affordable_private_on_page,
@@ -3967,7 +4070,8 @@ def main():
                                    'over_budget_skipped': skipped_on_page}
             if second_page_fetched:
                 query_metrics[term].update({
-                    'followup_page': depth,
+                    'followup_page': depth, 'second_page_new_details': 0,
+                    'second_page_new_budget_private_with_km': 0,
                     'second_page_unique_listing_cards': len(second_page_ids),
                     'second_page_unseen_affordable_cards': second_page_new_affordable})
             print(f'{term}: HTTP {status}; {new} nieuwe mogelijke links', flush=True)
@@ -4181,6 +4285,7 @@ def main():
     rejected_old = 0
     comparison_only = []
     attempted_detail_requests = 0
+    parsed_detail_ids = set()
     # Invalidated URLs also include successful rechecks, malformed pages and
     # redirects. Only explicit absence or a supported reservation can retire
     # an already delivered vehicle in AET Pro.
@@ -4246,6 +4351,7 @@ def main():
             bid_only = kind in ('MIN_BID', 'FAST_BID')
             price = data.get('minimum_bid_eur') if bid_only else data.get('price')
             title = str(data.get('title') or '').lower()
+            parsed_detail_ids.add(listing_id(link))
             # Record every successfully opened page, including rejected ads.
             # Otherwise expensive listings are fetched again every scan.
             first_seen_before_fetch = history.get(link)
@@ -4650,6 +4756,9 @@ def main():
     # Attribute independently assessed opportunities to the search that found them.
     # This measures quality rather than merely how many links a query returns.
     by_listing_id = {listing_id(url): term for url, term in listing_query.items()}
+    record_query_checks(query_metrics, by_listing_id, parsed_detail_ids,
+                        {listing_id(r.get('url')): r for r in results},
+                        followup_listing_ids, checked_listing_ids_at_start, delivered_to_pro)
     assessed_ids = set()
     for row in results:
         key = listing_id(row.get('url'))
@@ -4663,12 +4772,6 @@ def main():
         if not metrics:
             continue
         metrics['details_assessed'] = metrics.get('details_assessed', 0) + 1
-        if (key not in checked_listing_ids_at_start and 'marktplaats:' + key not in delivered_to_pro
-                and row.get('price_type') == 'FIXED' and seller_evidence(row)['seller_type'] == 'particulier'
-                and type(row.get('mileage_km')) is int and 0 < row['mileage_km'] <= MAX_PURCHASE_MILEAGE_KM
-                and not clearly_outside_almere_area(row.get('location'))
-                and not unsafe_for_purchase_shortlist(row)):
-            metrics['fresh_priced_private_with_km'] = metrics.get('fresh_priced_private_with_km', 0) + 1
         comparison = row.get('market_comparison') or {}
         if (comparison.get('status') == 'indicatieve_vraagprijzen'
                 and (row.get('actionable_lead') or row.get('watchlist_tier') == 'sterke_prijsafwijking_controleren')):
@@ -4685,6 +4788,10 @@ def main():
         'withdrawn_on_search': len(withdrawn_ids),
         'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
             if 'marktplaats:' + k in delivered_to_pro)[:80],
+        'recycled_followup_requests': recycled_followups,
+        'followup_new_details': sum(m.get('second_page_new_details', 0) for m in query_metrics.values()),
+        'followup_new_budget_private_with_km': sum(
+            m.get('second_page_new_budget_private_with_km', 0) for m in query_metrics.values()),
         'extra_private_planned': len(extra_terms),
         'extra_model_year_searches': sum(q in PRIVATE_MODEL_YEARS and m.get('http_status') == 200
                                          for q,m in query_metrics.items()),

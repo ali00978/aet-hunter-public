@@ -367,6 +367,8 @@ def delivery_report(candidates, status, receipts, summary_file=None):
                   "extra_model_year_searches", "extra_model_year_checked_with_km",
                   "budget_searches", "budget_unseen_affordable",
                   "withdrawn_on_search", "deeper_pages", "private_model_pages",
+                  "recycled_followup_requests", "followup_new_details",
+                  "followup_new_budget_private_with_km",
                   "private_new_affordable", "generic_new_affordable",
                   "unseen_affordable_private_search_cards"):
         n = status.get(field)
