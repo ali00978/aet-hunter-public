@@ -1,11 +1,57 @@
 """Offline tests: smoke probe is bounded, one GET, and no private data."""
 import contextlib
 import io
+import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from ops.github import live_marktplaats_smoke as smoke
+from ops.github import public_marktplaats_integration as integration
+
+
+class IntegrationQualityTests(unittest.TestCase):
+    def exercise(self, cars, **changes):
+        status = dict(search_pages_requested=2, detail_pages_attempted=4, scan_health="ok",
+                      radius_km=60, radius_detail_inside=2, candidate_count=3)
+        status.update(changes)
+        def fake():
+            Path("marktplaats_status.json").write_text(json.dumps(status))
+        out = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY":integration.OWNER, "GITHUB_REF":integration.REF}), \
+                patch("scanner.main", side_effect=fake), \
+                patch("hunter_pro_export.build_payload", return_value={"candidates":cars}), \
+                contextlib.redirect_stdout(out):
+            code = integration.main()
+        self.assertNotIn("PRIVATE-ID", out.getvalue())
+        return code, out.getvalue()
+
+    def test_quality_separates_raw_hits_and_export_and_warns_without_publishing(self):
+        car = dict(id="PRIVATE-ID", distance_almere_m=60000, deal_class="onderzoek",
+                   financial_tier="mogelijk", price_type="advertised_fixed",
+                   seller_classification="particulier", mileage_km=110000)
+        code, report = self.exercise([car])
+        self.assertEqual(code, 0)
+        for field in ("candidate_count: 3", "eligible_before_delivery_history: 1",
+                      "possible: 0", "research: 1", "needs_route_check: 1",
+                      "eligible_fixed_private_with_km: 1", "::warning::"):
+            self.assertIn(field, report)
+        self.assertNotIn("radius_outside:", report)  # missing counters are unknown
+
+    def test_bad_radius_duplicates_and_unhealthy_scans_do_not_pass(self):
+        car = dict(id="PRIVATE-ID", distance_almere_m=0)
+        for cars in ([car, car], [dict(car, distance_almere_m=60001)], [{"id":"PRIVATE-ID"}]):
+            self.assertEqual(self.exercise(cars)[0], 1)
+        for overrides in ({"scan_health":"partial_errors"}, {"radius_km":75},
+                          {"blocked_this_run":True}, {"global_backoff_active":True}):
+            self.assertEqual(self.exercise([], **overrides)[0], 1)
+
+    def test_empty_selection_surfaces_shortage(self):
+        code, report = self.exercise([])
+        self.assertEqual(code, 0)
+        self.assertIn("eligible_before_delivery_history: 0", report)
+        self.assertIn("::warning::", report)
 
 
 class LiveSmokeTests(unittest.TestCase):
