@@ -21,6 +21,55 @@ def vehicle(url=URL, price=1250, **fields):
     return {'@type': 'Car', 'url': url, 'name': 'Opel Corsa 2011',
             'offers': {'price': price, 'priceCurrency': 'EUR'}, **fields}
 
+class AlmereRadiusTests(unittest.TestCase):
+    def test_radius_uses_advertised_position_not_browser_postcode(self):
+        # Independent PROJ WGS84 reference at 59,999.8 m and 60,000.2 m.
+        def point(lat,lon,**extra):
+            return scanner.distance_almere_m(dict(latitude=lat,longitude=lon,distanceMeters=0,**extra))
+        self.assertEqual(point(52.37025,5.21413),0)
+        self.assertEqual(point(52.47920583148999,6.077951930406318),60000)
+        self.assertEqual(point(52.479206536793505,6.077957703319662),60001)
+        for val in (None,False,'52.37',float('nan'),float('inf'),0,10**500):
+            self.assertIsNone(point(val,5.21413))
+        for flag in ('isBuyerLocation','onCountryLevel','isOnCountryLevel','abroad','isAbroad'):
+            self.assertIsNone(point(52.37,5.21,**{flag:True}))
+
+    def test_no_old_undated_or_outside_position_enters_export(self):
+        from hunter_pro_export import candidate
+        row=dict(url=URL,title='Opel Corsa',location='Almere',mileage_km=130000,
+                 checked_at=datetime.now(timezone.utc).isoformat(),price_type='FIXED',
+                 price=1200,seller_type='particulier',driving_minutes_from_almere=25)
+        self.assertIsNone(candidate(row))
+        for distance in (None,False,-1,60001,60000.1,'1'):
+            self.assertIsNone(candidate(dict(row,distance_almere_m=distance)))
+        for distance in (0,1,59999,60000):
+            self.assertEqual(candidate(dict(row,distance_almere_m=distance))['distance_almere_m'],distance)
+        self.assertIsNone(candidate(dict(row,distance_almere_m=5000,driving_minutes_from_almere=91)))
+
+    def test_current_card_can_supply_missing_point_only_for_matching_town(self):
+        card=dict(location='Almere',distance_almere_m=1800)
+        self.assertEqual(scanner.matched_almere_distance(dict(location=' ALMERE '),card),1800)
+        for row in ({},{'location':'Assen'},{'location':'Almere','location_excluded':True}):
+            self.assertIsNone(scanner.matched_almere_distance(row,card))
+        self.assertEqual(scanner.matched_almere_distance(dict(location='Almere',distance_almere_m=61000),card),61000)
+
+    def test_saturated_years_explore_only_same_make_within_existing_quota(self):
+        pool=list(scanner.PRIVATE_BUDGET_YEARS)
+        plan=[q for q in pool if q.endswith('2004')]
+        dry=dict(http_status=200,unique_cards_seen=25,affordable_private_cards=3,
+                 unseen_affordable_private_cards=0)
+        batch={q:dry for q in pool}
+        rotate=scanner.rotate_exhausted_budget_years
+        self.assertEqual(rotate(plan,[],[],0),plan)
+        rotated=rotate(plan,[plan[-1]],[batch],0)
+        self.assertEqual(rotated[-1],plan[-1])
+        self.assertEqual(sum(q in scanner.PRIVATE_MODEL_YEARS for q in rotated),3)
+        self.assertEqual([q.split()[1] for q in rotated],[q.split()[1] for q in plan])
+        for option in (dict(http_status=429),dict(fresh_priced_private_with_km=1),
+                       dict(unseen_affordable_private_cards=2),dict(new_details_assessed=True)):
+            self.assertEqual(rotate(plan,[],[batch,{plan[0]:dict(dry,**option)}],0)[0],plan[0])
+
+
 class MarktplaatsTests(unittest.TestCase):
     def test_only_structured_contradictions_pause_price_evidence(self):
         old = dict(url=URL,price_type='FIXED',price=2800)
@@ -50,7 +99,7 @@ class MarktplaatsTests(unittest.TestCase):
             return f'https://www.marktplaats.nl/v/auto-s/opel/m{345640+i}-corsa'
         now = datetime.now(timezone.utc)
         def record(i):
-            return dict(url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+            return dict(distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
                         price=1250 if not i else 3700, mileage_km=130000,
                         seller_type='particulier', checked_at=now.isoformat(),
                         year=2011, description='Nette auto. '*25, description_source='pagina_tekst')
@@ -96,7 +145,7 @@ class MarktplaatsTests(unittest.TestCase):
         def url(i):
             return f'https://www.marktplaats.nl/v/auto-s/opel/m{345620+i}-corsa'
         def record(i):
-            return dict(url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+            return dict(distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
                         price=1250 if not i else 3700, mileage_km=130000,
                         seller_type='onbekend' if not i else 'handelaar',
                         year=2011 if not i or i>=38 else 2017, description='Nette auto. '*25,
@@ -625,7 +674,9 @@ class MarktplaatsTests(unittest.TestCase):
                     obj = vehicle(vehicleModelDate=2011,
                                   mileageFromOdometer={'value': 160000, 'unitCode': 'KMT'},
                                   description='Goed onderhouden auto. ' * 12)
-                    return page(obj), url, 200
+                    listing = dict(itemId='m123', priceInfo=dict(priceType='FIXED',priceCents=125000),
+                        seller=dict(location=dict(cityName='Almere', latitude=52.37025, longitude=5.21413)))
+                    return page(obj)+'<script>window.__CONFIG__ = '+json.dumps(dict(listing=listing))+'</script>', url, 200
                 with patch.object(scanner, 'fetch', side_effect=fetch), patch.object(scanner.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()):
                     scanner.main()
                 rows = json.loads(Path('marktplaats_proefresultaten.json').read_text())
@@ -633,6 +684,7 @@ class MarktplaatsTests(unittest.TestCase):
                 self.assertEqual(rows[0]['price'], 1250)
                 self.assertEqual(rows[0]['year'], 2011)
                 self.assertEqual(rows[0]['mileage_km'], 160000)
+                self.assertEqual(rows[0]['distance_almere_m'], 0)
                 self.assertIsNone(rows[0]['estimated_profit'])
                 self.assertFalse(rows[0]['not_rechecked_this_run'])
                 self.assertEqual(json.loads(Path('marktplaats_koopkansen.json').read_text()), [])

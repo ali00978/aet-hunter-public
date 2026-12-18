@@ -14,6 +14,8 @@ from pathlib import Path
 from car_triage import assess, extra_checks, deal_watchlist as base_deal_watchlist
 from seller_filter import seller_priority as base_seller_priority
 from marktplaats_market import market_comparison, quality_gate, listing_id, minimum_profit, identity as market_identity
+from marktplaats_data import (ALMERE_RADIUS_M, distance_almere_m, matched_almere_distance,
+                               unsuitable_location, within_almere_radius)
 from marktplaats_data import seller_evidence, photo_urls, public_listing_config, search_page_records, vehicle_facts, parse_mileage, price_from_cents, price_currency_ok
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
@@ -231,6 +233,8 @@ def acquisition_plan(queries, previous, protected, scan_slot):
         plan = rotate_budget_searches(plan, protected, recent, scan_slot)
         if measured_budget_yield(previous):
             plan = rotate_stale_years(plan, protected, recent, scan_slot)
+        elif not previous.get('run_time_limit_reached'):
+            plan = rotate_exhausted_budget_years(plan, protected, recent, scan_slot)
     return plan
 
 
@@ -412,6 +416,69 @@ def rotate_budget_searches(plan, protected, history, slot):
     return plan
 
 
+def rotate_exhausted_budget_years(plan, protected, history, slot):
+    """Stop cycling through the same three exhausted year pages for a make.
+
+    Only replace a scheduled 2004–06 page when *all three* have recent
+    evidence of low fresh supply. A validated purchase observation always
+    protects a pool, even when there was just one new search card. Reuse up
+    to three slots for an unseen model-year pair of that same make. Favor
+    models and years with actual successful detail checks; never count a
+    search hint as a delivery. Spare searches must not repeat these terms.
+    """
+    plan = list(plan)
+    recent = history[-7:] if isinstance(history, list) else []
+    latest = {}
+    for batch in recent:
+        if isinstance(batch, dict):
+            latest.update(batch)
+
+    def dry(term):
+        row = latest.get(term)
+        counts = _valid_fresh_query_counts(row)
+        if not counts or not 5 <= counts[0] <= 250 or counts[2] > 1:
+            return False
+        # Older measurements can protect a productive page too. Reject
+        # contradictory records instead of treating them as empty.
+        hits = row.get('fresh_priced_private_with_km', 0)
+        if type(hits) is not int or hits != 0:
+            return False
+        if 'new_details_assessed' in row or 'new_budget_private_with_km' in row:
+            checks = checked_query_yield(row)
+            if checks:
+                return checks[1] == 0
+            return all(type(row.get(key)) is int and row[key] == 0
+                       for key in ('new_details_assessed', 'new_budget_private_with_km'))
+        return True
+
+    def support(term):
+        checks = checked_query_yield(latest.get(term))
+        return int(bool(checks and checks[1]))
+
+    makes = list(PRIVATE_BRAND_SEARCHES)
+    changed = 0
+    for i in range(len(makes)):
+        make = makes[(slot+i) % len(makes)]
+        pool = [q for q in PRIVATE_BUDGET_YEARS if q.startswith(make+' ')]
+        target = next((q for q in plan if q in pool and q not in protected), None)
+        if not target or not all(dry(q) for q in pool):
+            continue
+        choices = [q for q in PRIVATE_MODEL_YEARS if q.startswith(make+' ')
+                   and q not in protected and q not in latest and q not in plan]
+        if not choices:
+            continue
+        def priority(pair):
+            index, term = pair
+            model, year = term.rsplit(' ', 1)
+            evidence = support(model) + support(make+' '+year)
+            return (-evidence, (index-slot-i) % len(choices))
+        plan[plan.index(target)] = min(enumerate(choices), key=priority)[1]
+        changed += 1
+        if changed == 3:
+            break
+    return plan
+
+
 def public_search_url(term):
     return PRIVATE_SEARCH_URLS.get(term) or BASE + '/q/' + quote(term) + '/'
 
@@ -492,7 +559,7 @@ def approved_listing_brand(url):
     return (brand in ALLOWED_BRANDS and
             bool(re.fullmatch(r'[ma][0-9]+(?:-.*)?', parts[4]) if len(parts) == 5 else False))
 
-TARGET_RADIUS_KM = 75  # Target only; NOT enforced until a verified location filter exists.
+TARGET_RADIUS_KM = ALMERE_RADIUS_M // 1000
 MAX_PER_RUN = 110  # Adaptive ceiling; stop immediately on server restrictions.
 REQUEST_DELAY_SECONDS = 5
 MAX_RUN_SECONDS = 1000
@@ -2401,6 +2468,9 @@ def extract_fields(page, listing_url=None):
         result['seller_name'] = seller.get('name') or result['seller_name']
         result['seller_platform_type'] = seller.get('sellerType')
         result['location'] = location.get('cityName') or result['location']
+        result['distance_almere_m'] = distance_almere_m(location)
+        result['location_excluded'] = unsuitable_location(location) or (
+            ('latitude' in location or 'longitude' in location) and result['distance_almere_m'] is None)
         # A non-empty string such as "false" is not a reservation. Unknown
         # wire formats are incomplete evidence, never proof of withdrawal.
         reservation = config.get('isReserved')
@@ -3790,6 +3860,10 @@ def main():
     # Separately record ALL current platform observations (also reserved ads).
     # The purchase selection is deduplicated; review invalidation is not.
     live_search_facts = {}
+    outside_radius_ids = set()
+    radius_unverified = set()
+    live_distance_cards = {}
+    radius_accepted = set()
     search_price_signals = {}
     listing_query = {}
     followup_listing_ids = set()
@@ -3879,6 +3953,12 @@ def main():
             facts = search_page_records(page.scripts)
             for observed, record in facts.items():
                 record_search_price(search_price_signals, observed, record)
+                observed_id = listing_id(observed)
+                if record.get('distance_almere_m') is not None:
+                    if not within_almere_radius(record):
+                        outside_radius_ids.add(observed_id)
+                    else:
+                        live_distance_cards[observed_id] = record
                 if record.get('unavailable') or record.get('reserved'):
                     withdrawn_ids.add(listing_id(observed))
                 if listing_id(observed) not in withdrawn_ids or record.get('unavailable') or record.get('reserved'):
@@ -3910,7 +3990,7 @@ def main():
                         price_diagnostics['anchor_only'] += 1
                     signals = search_card_signals(card_text)
                     fact = facts.get(link, {})
-                    if listing_id(link) in withdrawn_ids:
+                    if listing_id(link) in withdrawn_ids or listing_id(link) in outside_radius_ids:
                         continue
                     if fact:
                         # Bids are not asking prices. A partial FIXED-price
@@ -4069,6 +4149,7 @@ def main():
                             'seller_platform_type': fact.get('seller_platform_type'),
                             'seller_advertiser_type': fact.get('seller_advertiser_type'),
                             'location': fact.get('location'),
+                            'distance_almere_m': fact.get('distance_almere_m'),
                             'price_type': fact.get('price_type') or 'UNKNOWN',
                             'image_urls': fact.get('image_urls') or [],
                             'source': 'marktplaats_search_card', 'verified': False,
@@ -4163,6 +4244,13 @@ def main():
                          for group in search_groups]
         for u in list(search_facts):
             if listing_id(u) in withdrawn_ids:
+                search_facts.pop(u)
+                card_review_candidates.pop(u, None)
+    if outside_radius_ids:
+        search_groups = [[u for u in group if listing_id(u) not in outside_radius_ids] for group in search_groups]
+        pending = {u:r for u,r in pending.items() if listing_id(u) not in outside_radius_ids}
+        for u in list(search_facts):
+            if listing_id(u) in outside_radius_ids:
                 search_facts.pop(u)
                 card_review_candidates.pop(u, None)
     pending_by_brand = {}
@@ -4359,6 +4447,8 @@ def main():
             if time.monotonic() - started >= MAX_RUN_SECONDS:
                 break
         link = detail_links[position]
+        if listing_id(link) in outside_radius_ids:
+            continue
         if cooldown.get(link, 0) > time.time():
             continue
         attempted_detail_requests += 1
@@ -4378,6 +4468,15 @@ def main():
                 for field in ('seller_advertiser_type', 'seller_extended_advertiser_type'):
                     if card.get(field):
                         data[field] = card[field]
+            local_id = listing_id(link)
+            distance = matched_almere_distance(data, live_distance_cards.get(local_id, {}))
+            data['distance_almere_m'] = distance
+            if distance is None:
+                radius_unverified.add(local_id)
+            elif not within_almere_radius(data):
+                outside_radius_ids.add(local_id)
+            else:
+                radius_accepted.add(local_id)
             if not data.get('location') and isinstance(card.get('location'), str):
                 data['location'] = card['location']
             if card.get('mileage_km') is not None:
@@ -4447,7 +4546,7 @@ def main():
             history[link] = first_seen or data['checked_at']
             details = marktplaats_checks(data)
             data.update(details)
-            if price > MAX_BUY_PRICE:
+            if price > MAX_BUY_PRICE or not within_almere_radius(data):
                 comparison_only.append(data)
                 continue
             comparison = market_comparison({**data, **details})
@@ -4643,7 +4742,9 @@ def main():
                               x.get('priority') == 'technisch_risico',
                               x.get('seller_type') == 'handelaar',
                               -int(x.get('score') or 0)))
-    older = [row for row in older if row.get('buyer_queue') != 'uitsluiten']
+    radius_rejected = outside_radius_ids | radius_unverified
+    older = [row for row in older if row.get('buyer_queue') != 'uitsluiten'
+             and within_almere_radius(row) and listing_id(row.get('url')) not in radius_rejected]
     visible, retained_comparison_research = comparison_research_shortlist(
         results + older, datetime.now(timezone.utc), limit=200, reserve=20,
         delivered_ids=delivered_to_pro, new_reserve=150)
@@ -4708,6 +4809,7 @@ def main():
                         'description_source': row.get('description_source'),
                         'seller_platform_type': row.get('seller_platform_type'),
                         'seller_name': row.get('seller_name'), 'location': row.get('location'),
+                        'distance_almere_m': row.get('distance_almere_m'),
                         'image_urls': row.get('image_urls', []), 'image_url': row.get('image_url'),
                         'year': row.get('year'), 'mileage_km': row.get('mileage_km'),
                         'asking_price_eur': price, 'max_purchase_price_eur': bid,
@@ -4771,7 +4873,7 @@ def main():
                         fresh = checked.tzinfo is not None and timedelta(0) <= datetime.now(timezone.utc) - checked <= timedelta(hours=24)
                     except ValueError:
                         fresh = False
-                    if (fresh and previous.get('price_type') == 'FIXED'
+                    if (fresh and within_almere_radius(previous) and previous.get('price_type') == 'FIXED'
                             and previous.get('seller_type') == 'particulier'
                             and not previous.get('reserved')
                             and not unsafe_for_purchase_shortlist(previous)
@@ -4837,6 +4939,10 @@ def main():
     write_json_state(STATUS, {
         'checked_at': datetime.now(timezone.utc).isoformat(),
         'scan_started_at': run_now.isoformat(),
+        'radius_km': TARGET_RADIUS_KM,
+        'radius_outside': len(outside_radius_ids),
+        'radius_detail_unknown': len(radius_unverified),
+        'radius_detail_inside': len(radius_accepted),
         'withdrawn_on_search': len(withdrawn_ids),
         'withdrawn_delivery_ids': sorted('marktplaats:' + k for k in inactive_ids
             if 'marktplaats:' + k in delivered_to_pro)[:80],
@@ -4845,10 +4951,14 @@ def main():
         'followup_new_budget_private_with_km': sum(
             m.get('second_page_new_budget_private_with_km', 0) for m in query_metrics.values()),
         'extra_private_planned': len(extra_terms),
-        'extra_model_year_searches': sum(q in PRIVATE_MODEL_YEARS and m.get('http_status') == 200
+        'rotated_model_year_searches': sum(q in PRIVATE_MODEL_YEARS and q not in extra_terms
+                                            and m.get('http_status') == 200 for q,m in query_metrics.items()),
+        'rotated_model_year_checked_with_km': sum(m.get('new_budget_private_with_km', 0)
+            for q,m in query_metrics.items() if q in PRIVATE_MODEL_YEARS and q not in extra_terms),
+        'extra_model_year_searches': sum(q in PRIVATE_MODEL_YEARS and q in extra_terms and m.get('http_status') == 200
                                          for q,m in query_metrics.items()),
         'extra_model_year_checked_with_km': sum(m.get('fresh_priced_private_with_km', 0)
-                                                 for q,m in query_metrics.items() if q in PRIVATE_MODEL_YEARS),
+                                                 for q,m in query_metrics.items() if q in PRIVATE_MODEL_YEARS and q in extra_terms),
         'extra_private_checked_with_km': sum(m.get('fresh_priced_private_with_km', 0)
                                             for q,m in query_metrics.items() if q in extra_terms),
         'extra_private_searches': sum(q in extra_terms for q in query_metrics),

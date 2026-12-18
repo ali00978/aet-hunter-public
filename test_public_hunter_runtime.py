@@ -604,7 +604,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 "count": 1, "cars": [{
                     "url": "https://www.marktplaats.nl/v/auto-s/opel/m12345678-test",
                     "title": "TEST Opel Corsa 2008", "seller_type": "particulier",
-                    "price_type": "FIXED", "price": 950,
+                    "distance_almere_m":1200, "price_type": "FIXED", "price": 950,
                     "checked_at": now.isoformat(), "year": 2008,
                     "mileage_km": 195000,
                 }],
@@ -654,7 +654,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 "url": "https://www.marktplaats.nl/v/auto-s/opel/m"
                        + str(87654000 + n) + "-corsa-test",
                 "title": "TEST Opel Corsa 2012 " + str(n),
-                "seller_type": "particulier", "price_type": "FIXED",
+                "seller_type": "particulier", "distance_almere_m":1200, "price_type": "FIXED",
                 "price": 850 + n, "year": 2012, "mileage_km": 160000,
                 "checked_at": now.isoformat(),
                 "potential_category": "vaste_prijs",
@@ -747,7 +747,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
             items = [{"url": "https://www.marktplaats.nl/v/auto-s/opel/m"
                       + str(65432000+n) + "-test",
                       "title": "TEST Opel Corsa", "seller_type": "particulier",
-                      "price_type": "FIXED", "price": 700+n,
+                      "distance_almere_m":1200, "price_type": "FIXED", "price": 700+n,
                       "year": 2010, "mileage_km": 180000,
                       "checked_at": now.isoformat()} for n in range(50)]
             feed = {"version": 1, "generated_at": now.isoformat(),
@@ -1747,9 +1747,11 @@ class RouteEvidenceLogTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             runtime.delivery_report([],dict(scan_health='ok',fresh_reference_targets=5,
                 fresh_reference_checks_planned=3,comparison_pending=18,comparable_candidates=17,
+                rotated_model_year_searches=2,rotated_model_year_checked_with_km=1,
                 comparison_archive_count='private data',seller_name='private data'),[])
         for metric in ('fresh_reference_targets=5','fresh_reference_checks_planned=3',
-                       'comparison_pending=18','comparable_candidates=17'):
+                       'comparison_pending=18','comparable_candidates=17',
+                       'rotated_model_year_searches=2','rotated_model_year_checked_with_km=1'):
             self.assertIn(metric,output.getvalue())
         self.assertNotIn('private data',output.getvalue())
 

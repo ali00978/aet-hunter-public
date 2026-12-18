@@ -8,6 +8,83 @@ from urllib.parse import urlsplit, urljoin
 BUSINESS_NAME = re.compile(r"(?i)(?:handels?onderneming|handelsbedrijf|trading|\bgarage\b|\.\s*(?:com|nl|be)\b|autobedrijf|autohandel|automotive|autoservice|garagebedrijf|occasion|\bcar[\s-]*(?:store|service|trading|sales|center|centre|shop|dealer)\b|(?:^|\W)auto(?:['’]?s)?(?:\W|$)|cars(?:\W|$)|carcenter|carcentre|(?:^|\W)b\.?v\.?(?:\W|$))")
 
 
+# Almere Stad centre (GeoNames; WGS84). Keep only the distance, never
+# the published coordinates. An MP searcher's distanceMeters can be -1000
+# or relative to a different postcode and must not be used.
+ALMERE_CENTER = (52.37025, 5.21413)
+ALMERE_RADIUS_M = 60_000
+
+
+def within_almere_radius(row):
+    distance = row.get('distance_almere_m') if isinstance(row, dict) else None
+    return type(distance) is int and 0 <= distance <= ALMERE_RADIUS_M
+
+
+def unsuitable_location(loc):
+    return isinstance(loc, dict) and (
+        any(loc.get(k) is not False and loc.get(k) is not None for k in
+            ('abroad', 'isAbroad', 'onCountryLevel', 'isOnCountryLevel', 'isBuyerLocation'))
+        or loc.get('countryAbbreviation') not in (None, '', 'NL', 'nl')
+        or loc.get('countryName') not in (None, '', 'Nederland', 'Netherlands'))
+
+
+def distance_almere_m(loc):
+    """WGS84 inverse distance in metres, rounded up before the 60 km check.
+
+    Vincenty's inverse on the local ellipsoid. Restrict to NL bounds, reject
+    partial coordinates, country-level positions, booleans and non-convergence.
+    """
+    if not isinstance(loc, dict) or unsuitable_location(loc):
+        return None
+    lat, lon = loc.get('latitude'), loc.get('longitude')
+    if not (type(lat) in (float, int) and type(lon) in (float, int)
+            and 50 <= lat <= 54 and 3 <= lon <= 8):
+        return None
+    a, f = 6378137.0, 1 / 298.257223563
+    b = a * (1-f)
+    u, v = (math.atan((1-f)*math.tan(math.radians(p))) for p in (ALMERE_CENTER[0],lat))
+    su, cu, sv, cv = math.sin(u), math.cos(u), math.sin(v), math.cos(v)
+    length = x = math.radians(lon-ALMERE_CENTER[1])
+    for _ in range(12):
+        sx, cx = math.sin(x), math.cos(x)
+        s, c = math.hypot(cv*sx, cu*sv-su*cv*cx), su*sv+cu*cv*cx
+        if not s:
+            return 0
+        sigma = math.atan2(s,c)
+        alpha = cu*cv*sx/s
+        k = 1-alpha*alpha
+        mid = c-2*su*sv/k
+        corr = f*k*(4+f*(4-3*k))/16
+        updated = length+(1-corr)*f*alpha*(sigma+corr*s*(mid+corr*c*(2*mid*mid-1)))
+        if abs(x-updated) < 1e-13:
+            break
+        x = updated
+    else:
+        return None
+    t = k*(a*a-b*b)/(b*b)
+    left = 1+t/16384*(4096+t*(-768+t*(320-175*t)))
+    right = t/1024*(256+t*(-128+t*(74-47*t)))
+    delta = right*s*(mid+right/4*(c*(2*mid*mid-1)-right/6*mid*(4*s*s-3)*(4*mid*mid-3)))
+    return math.ceil(b*left*(sigma-delta))
+
+
+def matched_almere_distance(detail, card):
+    """Use only the fresh search record of this ID when the detail omits GPS."""
+    if detail.get('location_excluded'):
+        return None
+    city = detail.get('location')
+    place = card.get('location')
+    if (isinstance(city, str) and city.strip() and isinstance(place, str)
+            and place.strip() and city.strip().casefold() != place.strip().casefold()):
+        return None
+    if detail.get('distance_almere_m') is not None:
+        return detail['distance_almere_m']
+    if (isinstance(city, str) and city.strip() and isinstance(place, str)
+            and city.strip().casefold() == place.strip().casefold()):
+        return card.get('distance_almere_m')
+    return None
+
+
 def parse_mileage(value):
     if isinstance(value, bool) or value is None:
         return None
@@ -254,6 +331,7 @@ def search_page_records(scripts):
                       'seller_platform_type': seller.get('sellerType'),
                       'seller_advertiser_type': attrs.get('advertiser'),
                       'seller_extended_advertiser_type': extended_advertiser,
+                      'distance_almere_m': distance_almere_m(row.get('location')),
                       'location': (row['location'].get('cityName')
                                    if isinstance(row.get('location'), dict) else None),
                       'price_type': info.get('priceType') if price_currency_ok(info) else 'UNSUPPORTED_CURRENCY',

@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
-from marktplaats_data import parse_mileage, photo_urls, seller_evidence
+from marktplaats_data import parse_mileage, photo_urls, seller_evidence, within_almere_radius
 
 FORMAT="aet-pro.hunter.v1"
 DEST=Path(os.environ.get("AET_HUNTER_STATE_DIR", Path(__file__).resolve().parent))/"hunter_pro_export.json"
@@ -81,7 +81,7 @@ def reference_observations(comparison, links, year, km, checked):
 
 
 def candidate(row,archive=False):
-    if not isinstance(row,dict) or row.get("reserved") or row.get("unavailable") or row.get("severe_technical_risk"):return None
+    if not within_almere_radius(row) or row.get("reserved") or row.get("unavailable") or row.get("severe_technical_risk"):return None
     minutes = row.get("driving_minutes_from_almere")
     if clearly_outside_almere_area(row.get("location")) or (amount(minutes) and minutes > 90):return None
     locator=canonical(row.get("url"))
@@ -169,6 +169,7 @@ def candidate(row,archive=False):
         "photo_urls":photo_urls(photo_sources)[:5],
         "checked_at":checked,"availability":"historical_unverified" if archive else "not_confirmed",
     }
+    result["distance_almere_m"] = row["distance_almere_m"]
     result["deal_class"] = "onderzoek"
     result["financial_tier"] = "onderzoek"
     result["driving_minutes_from_almere"] = minutes if amount(minutes) and minutes <= 90 else None
