@@ -219,7 +219,7 @@ class HunterTests(unittest.TestCase):
         def row(i, kind):
             return {"url":f"https://www.marktplaats.nl/v/auto-s/opel/m{1000000000+i}-test",
                     "seller_type":"particulier","checked_at":now,"title":"Opel Corsa",
-                    "mileage":100000,"location":"Almere","price_type":kind,
+                    "mileage":100000,"location":"Almere","distance_almere_m":1200, "price_type":kind,
                     "price":1200 if kind=="FIXED" else None,
                     "minimum_bid_eur":500 if kind!="FIXED" else None}
         cars=[row(i,"MIN_BID") for i in range(30)]+[row(i+30,"FIXED") for i in range(20)]
@@ -237,7 +237,7 @@ class HunterTests(unittest.TestCase):
     def test_export_rejects_clearly_remote_locations(self):
         from hunter_pro_export import candidate
         base = {"url": "https://www.marktplaats.nl/v/auto-s/opel/m1234567890-test",
-                "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
+                "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
                 "title": "Opel Corsa", "mileage": 100000,
                 "price_type": "FIXED", "price": 1250}
         for city in ("Groningen", "Maastricht", "Heerlen", "Vlissingen"):
@@ -247,7 +247,7 @@ class HunterTests(unittest.TestCase):
     def test_export_requires_explicit_price_or_bid(self):
         from hunter_pro_export import candidate
         base = {"url": "https://www.marktplaats.nl/v/auto-s/opel/m1234567890-test",
-                "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
+                "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
                 "title": "Opel Corsa", "mileage": 100000}
         self.assertIsNone(candidate({**base, "price_type": None, "price": None}))
         self.assertIsNone(candidate({**base, "price_type": "ON_REQUEST"}))
@@ -272,7 +272,7 @@ class HunterTests(unittest.TestCase):
         base = {
             "url": "https://www.marktplaats.nl/v/auto-s/opel/m970001-corsa",
             "title": "Opel Corsa 2011", "checked_at": now,
-            "seller_type": "particulier", "location": "Almere",
+            "distance_almere_m":1200, "seller_type": "particulier", "location": "Almere",
             "price_type": "FIXED", "price": 1200, "mileage": 180000,
             "year": "2011", "year_detected": 2011,
         }
