@@ -8,7 +8,7 @@ class PotentialCandidateTests(unittest.TestCase):
     def setUp(self):
         self.now=datetime.now(timezone.utc)
         self.base={'url':URL,'title':'Opel Corsa 1.2 2011','year':2011,'mileage_km':150000,
-                   'distance_almere_m':1200, 'price_type':'FIXED','price':1200,'seller_type':'particulier',
+                   'location':'Almere', 'distance_almere_m':1200, 'price_type':'FIXED','price':1200,'seller_type':'particulier',
                    'checked_at':self.now.isoformat(),'description_source':'pagina_tekst',
                    'description':'Goed onderhouden, auto rijdt normaal. '*9}
     def car(self,i,**kw):
@@ -512,7 +512,7 @@ class PurchaseExportTests(unittest.TestCase):
                          checked_at=stamp,price_eur=3250) for i in range(n)]
             data=dict(status='onvoldoende_vergelijkingen',sample_size=n,comparable_observations=prices,
                       comparable_urls=[URL.replace('m123',p['listing_id']) for p in prices])
-            return candidate(dict(distance_almere_m=1200,url=URL,title='Opel Corsa',price_type='FIXED',price=1250,
+            return candidate(dict(location="Almere",distance_almere_m=1200,url=URL,title='Opel Corsa',price_type='FIXED',price=1250,
                 year=2011,mileage_km=130000,seller_type='particulier',checked_at=stamp,
                 indicative_resale_eur=3000,trade_estimate=dict(resale_eur=3000,costs_eur=500,target_eur=500),
                 financial_tier='uitstekend',driving_minutes_from_almere=25,
@@ -540,7 +540,7 @@ class PurchaseExportTests(unittest.TestCase):
         record = dict(listing_id='m301',price_eur=3250.50, year=2010, mileage_km=112345,
                       checked_at=now.isoformat(), seller_name='never send', description='never send')
         def export(rows):
-            return candidate(dict(distance_almere_m=1200,url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
+            return candidate(dict(location="Almere",distance_almere_m=1200,url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
                 year=2011,mileage_km=130000,seller_type='particulier',checked_at=now.isoformat(),
                 market_comparison=dict(sample_size=7,median_asking_price_eur=3500,
                     status='indicatieve_vraagprijzen',comparable_observations=rows,
@@ -560,7 +560,7 @@ class PurchaseExportTests(unittest.TestCase):
     def test_margin_reaches_worker_and_boundaries_remain_hard(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)
-        car = dict(distance_almere_m=1200,url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
+        car = dict(location="Almere",distance_almere_m=1200,url=URL,title='Opel Corsa 1.2',price_type='FIXED',price=1250,
             year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
             description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
             driving_minutes_from_almere=90,
@@ -586,7 +586,7 @@ class PurchaseExportTests(unittest.TestCase):
         from marktplaats_potential import _profit_evidence
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)
-        record=dict(distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+        record=dict(location="Almere",distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
             year=2011,mileage_km=270000,seller_type='particulier',description_source='pagina_tekst',
             description='Airco werkt niet. Onderhoud onbekend. '+ 'Auto rijdt goed. '*13,
             apk_status='verloopt_binnen_30_dagen',checked_at=now.isoformat(),
@@ -611,7 +611,7 @@ class PurchaseExportTests(unittest.TestCase):
     def test_research_only_without_route_and_safe_comparable_links(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)
-        record=dict(distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+        record=dict(location="Almere",distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
             year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
             description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
             market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
@@ -628,7 +628,7 @@ class PurchaseExportTests(unittest.TestCase):
     def test_financial_strength_and_travel_approval_are_independent(self):
         from hunter_pro_export import candidate
         now = datetime.now(timezone.utc)
-        record=dict(distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
+        record=dict(location="Almere",distance_almere_m=1200,url=URL,price_type='FIXED',price=1250,title='Opel Corsa 2011',
             year=2011,mileage_km=130000,seller_type='particulier',description_source='pagina_tekst',
             description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat(),
             market_comparison=dict(sample_size=6,median_asking_price_eur=4000,
@@ -656,7 +656,7 @@ class PurchaseExportTests(unittest.TestCase):
         earlier = (now-timedelta(hours=2)).isoformat()
         status=dict(scan_health='ok',scan_started_at=start,checked_at=now.isoformat())
         def car(i,**fields):
-            return {**dict(distance_almere_m=1200,url=URL.replace('m123','m'+str(i)),source='marktplaats',price_type='FIXED',
+            return {**dict(location="Almere",distance_almere_m=1200,url=URL.replace('m123','m'+str(i)),source='marktplaats',price_type='FIXED',
               price=1250,title='Opel Corsa 2011',year=2011,mileage_km=130000,seller_type='particulier',
               seller_name='Test Persoon',description_source='pagina_tekst',
               description='Auto rijdt naar behoren. '*12,checked_at=now.isoformat()),**fields}

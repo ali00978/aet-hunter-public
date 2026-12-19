@@ -68,19 +68,41 @@ def distance_almere_m(loc):
     return math.ceil(b*left*(sigma-delta))
 
 
+def place_label(value):
+    """A published locality, never a seller name, address, placeholder or postcode."""
+    if isinstance(value, dict):
+        for key in ('cityName', 'addressLocality', 'city'):
+            name = place_label(value.get(key))
+            if name:
+                return name
+        return None
+    if not isinstance(value, str) or len(value) > 120:
+        return None
+    name = " ".join(value.split())
+    name = re.sub(r"(?i)(?:,\s*(?:nederland|nl|netherlands)|\s*\((?:nh|zh|fl|ut|ge|gd|ov|nb|ze|fr|gr|dr|li|nl)\))+$", "", name).strip()
+    if (len(name) < 2 or not any(c.isalpha() for c in name)
+            or any(not c.isalpha() and c not in " .-'’()" for c in name)
+            or name.casefold().strip(". ") in ("onbekend", "onbekende locatie", "locatie onbekend",
+                "niet bekend", "niet opgegeven", "onbekende plaats", "op aanvraag", "n.v.t",
+                "niet beschikbaar", "nederland", "nl", "netherlands", "buitenland", "unknown", "null")):
+        return None
+    return name
+
+
+def place_key(value):
+    return (place_label(value) or '').casefold().replace("’", "'")
+
+
 def matched_almere_distance(detail, card):
     """Use only the fresh search record of this ID when the detail omits GPS."""
     if detail.get('location_excluded'):
         return None
-    city = detail.get('location')
-    place = card.get('location')
-    if (isinstance(city, str) and city.strip() and isinstance(place, str)
-            and place.strip() and city.strip().casefold() != place.strip().casefold()):
+    city, place = place_key(detail.get('location')), place_key(card.get('location'))
+    if city and place and city != place:
         return None
     if detail.get('distance_almere_m') is not None:
         return detail['distance_almere_m']
-    if (isinstance(city, str) and city.strip() and isinstance(place, str)
-            and city.strip().casefold() == place.strip().casefold()):
+    if city and city == place:
         return card.get('distance_almere_m')
     return None
 
@@ -332,8 +354,7 @@ def search_page_records(scripts):
                       'seller_advertiser_type': attrs.get('advertiser'),
                       'seller_extended_advertiser_type': extended_advertiser,
                       'distance_almere_m': distance_almere_m(row.get('location')),
-                      'location': (row['location'].get('cityName')
-                                   if isinstance(row.get('location'), dict) else None),
+                      'location': place_label(row.get('location')),
                       'price_type': info.get('priceType') if price_currency_ok(info) else 'UNSUPPORTED_CURRENCY',
                       'reserved': row.get('reserved') is True or row.get('isReserved') is True,
                       'unavailable': any(row.get(k) is True for k in ('isSold', 'isExpired', 'isDeleted')),

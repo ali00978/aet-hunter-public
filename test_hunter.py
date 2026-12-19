@@ -237,7 +237,7 @@ class HunterTests(unittest.TestCase):
     def test_export_rejects_clearly_remote_locations(self):
         from hunter_pro_export import candidate
         base = {"url": "https://www.marktplaats.nl/v/auto-s/opel/m1234567890-test",
-                "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
+                "location":"Almere", "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
                 "title": "Opel Corsa", "mileage": 100000,
                 "price_type": "FIXED", "price": 1250}
         for city in ("Groningen", "Maastricht", "Heerlen", "Vlissingen"):
@@ -247,7 +247,7 @@ class HunterTests(unittest.TestCase):
     def test_export_requires_explicit_price_or_bid(self):
         from hunter_pro_export import candidate
         base = {"url": "https://www.marktplaats.nl/v/auto-s/opel/m1234567890-test",
-                "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
+                "location":"Almere", "distance_almere_m":1200, "seller_type": "particulier", "checked_at": "2026-11-10T01:00:00+00:00",
                 "title": "Opel Corsa", "mileage": 100000}
         self.assertIsNone(candidate({**base, "price_type": None, "price": None}))
         self.assertIsNone(candidate({**base, "price_type": "ON_REQUEST"}))
