@@ -28,7 +28,7 @@ class IntegrationQualityTests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_quality_separates_raw_hits_and_export_and_warns_without_publishing(self):
-        car = dict(id="PRIVATE-ID", distance_almere_m=60000, deal_class="onderzoek",
+        car = dict(id="PRIVATE-ID", location_label="Almere", distance_almere_m=60000, deal_class="onderzoek",
                    financial_tier="mogelijk", price_type="advertised_fixed",
                    seller_classification="particulier", mileage_km=110000)
         code, report = self.exercise([car])
@@ -40,8 +40,8 @@ class IntegrationQualityTests(unittest.TestCase):
         self.assertNotIn("radius_outside:", report)  # missing counters are unknown
 
     def test_bad_radius_duplicates_and_unhealthy_scans_do_not_pass(self):
-        car = dict(id="PRIVATE-ID", distance_almere_m=0)
-        for cars in ([car, car], [dict(car, distance_almere_m=60001)], [{"id":"PRIVATE-ID"}]):
+        car = dict(id="PRIVATE-ID", location_label="Almere", distance_almere_m=0)
+        for cars in ([car, car], [dict(car, location_label="Onbekend")], [dict(car, distance_almere_m=60001)], [{"id":"PRIVATE-ID"}]):
             self.assertEqual(self.exercise(cars)[0], 1)
         for overrides in ({"scan_health":"partial_errors"}, {"radius_km":75},
                           {"blocked_this_run":True}, {"global_backoff_active":True}):

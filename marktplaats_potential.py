@@ -226,7 +226,7 @@ def _candidate(row, now, max_price, diagnostics=None):
     in_range = _amount(travel) and 0 < travel <= 90
     tier_label = financial_tier if in_range else 'onderzoek'
     if not _amount(travel) or not travel:
-        notes.append('Reistijd vanuit Almere onbekend. Controleer maximaal 90 minuten voor inkoop.')
+        notes.append('Controleer de rijtijd vanaf Almere vóór inkoop (maximaal 90 minuten).')
     if diagnostics is not None:
         diagnostics['eligible'] = diagnostics.get('eligible', 0) + 1
     # Rank approved routes ahead of unconfirmed journeys at the same margin.

@@ -8,7 +8,12 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from marktplaats_potential import select_potential_candidates
-from marktplaats_data import within_almere_radius
+from marktplaats_data import within_almere_radius, place_label
+
+
+def named_local(row):
+    return within_almere_radius(row) and not row.get("location_excluded") and bool(place_label(row.get("location")))
+
 
 ROOT = Path(os.environ.get("AET_HUNTER_STATE_DIR", Path(__file__).resolve().parent))
 RESEARCH = 'marktplaats_proefresultaten.json'
@@ -41,8 +46,8 @@ def build(now=None, max_price=3000, limit=30, excluded_listing_ids=None):
                          'count': len(data) if isinstance(data, list) else 0,
                          'valid': isinstance(data, list)}
     # Apply before ranking, including previously cached and historical rows.
-    research = [r for r in research if within_almere_radius(r)]
-    search = [r for r in search if within_almere_radius(r)]
+    research = [r for r in research if named_local(r)]
+    search = [r for r in search if named_local(r)]
     diagnostics = {}
     current = select_potential_candidates(research, search, max_price=max_price,
                                           limit=limit, now=now,
@@ -112,7 +117,7 @@ def read(now=None,max_price=3000):
         generated = _time(saved.get('generated_at'))
         scan_at = state.get('checked_at') if isinstance(state,dict) else None
         if (generated is not None and timedelta(0) <= now-generated <= timedelta(minutes=15)
-                and all(within_almere_radius(c) for c in saved['cars'])
+                and all(named_local(c) for c in saved['cars'])
                 and saved.get('scan_checked_at') == scan_at):
             return saved
     return build(now=now,max_price=max_price)
@@ -133,7 +138,7 @@ def previously_seen_rechecks(known, status, now):
         return []
     eligible = []
     for row in research:
-        if (not within_almere_radius(row) or row.get("price_type") != "FIXED"
+        if (not named_local(row) or row.get("price_type") != "FIXED"
                 or row.get("not_rechecked_this_run") or row.get("source") != "marktplaats"):
             continue
         checked = _time(row.get("checked_at"))

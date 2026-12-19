@@ -368,7 +368,7 @@ class BroaderOfflineCandidateSelectionTests(unittest.TestCase):
                 + str(10000+i) + "-test-corsa",
                 "title":"TEST Opel Corsa 2012 #" + str(i), "year":2012,
                 "mileage_km":110000, "seller_type":"particulier",
-                "distance_almere_m":1200, "price_type":"FIXED", "price":price,
+                "location":"Almere", "distance_almere_m":1200, "price_type":"FIXED", "price":price,
                 "checked_at":"2026-10-25T00:00:00+00:00",
                 "potential_category":"vaste_vraagprijs"}
 

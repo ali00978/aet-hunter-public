@@ -15,7 +15,7 @@ from car_triage import assess, extra_checks, deal_watchlist as base_deal_watchli
 from seller_filter import seller_priority as base_seller_priority
 from marktplaats_market import market_comparison, quality_gate, listing_id, minimum_profit, identity as market_identity
 from marktplaats_data import (ALMERE_RADIUS_M, distance_almere_m, matched_almere_distance,
-                               unsuitable_location, within_almere_radius)
+                               unsuitable_location, within_almere_radius, place_label, place_key)
 from marktplaats_data import seller_evidence, photo_urls, public_listing_config, search_page_records, vehicle_facts, parse_mileage, price_from_cents, price_currency_ok
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
@@ -93,17 +93,33 @@ PRIVATE_MODEL_YEARS = {
     for brand, models in PRIVATE_MODELS.items()
     for model in [models[position]]
 }
-PRIVATE_SEARCH_URLS = {**PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
+# Additional public owner-listing searches for cars hidden behind the
+# first pages of broad model queries. These are queries, never vehicle facts.
+PRIVATE_ENGINE_GROUPS = {
+    'opel': ('corsa 1.2','astra 1.6','meriva 1.6','agila 1.2','corsa 1.4','astra 1.4'),
+    'renault': ('twingo 1.2','clio 1.2','megane 1.6','scenic 1.6','clio 1.4','modus 1.2'),
+    'peugeot': ('206 1.4','107 1.0','207 1.4','307 1.6','206 1.6','208 1.2'),
+    'volkswagen': ('polo 1.2','golf 1.6','fox 1.2','lupo 1.0','polo 1.4','golf 1.4'),
+    'toyota': ('aygo 1.0','yaris 1.0','corolla 1.4','yaris 1.3','corolla 1.6','avensis 1.8'),
+}
+PRIVATE_ENGINE_SEARCHES = {
+    f'particulier {brand} {terms[pos]}':
+        PRIVATE_BRAND_SEARCHES[f'particulier {brand}'] + 'q/' + terms[pos].replace(' ', '+') + '/'
+    for pos in range(6) for brand,terms in PRIVATE_ENGINE_GROUPS.items()
+}
+PRIVATE_SEARCH_URLS = {**PRIVATE_ENGINE_SEARCHES, **PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
                        **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES, **PRIVATE_MODEL_YEARS}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
 EXTRA_PRIVATE_LIMIT = 8
+LOCAL_SPARE_LIMIT = 17
+MIN_DETAIL_RESERVE = 90
 
 
 def measured_budget_yield(previous):
     """Compare fresh affordable cards per search in one complete round."""
     metrics = previous.get('query_metrics')
-    if not isinstance(metrics, dict) or len(metrics) > SEARCHES_PER_RUN + EXTRA_PRIVATE_LIMIT:
+    if not isinstance(metrics, dict) or len(metrics) > SEARCHES_PER_RUN + LOCAL_SPARE_LIMIT:
         return False
     budget, other = [], []
     for term, row in metrics.items():
@@ -249,7 +265,7 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
             or not expand_private_queries(previous) or previous.get('run_time_limit_reached')):
         return []
     metrics = previous.get('query_metrics')
-    if not isinstance(metrics, dict) or not SEARCHES_PER_RUN <= len(metrics) <= SEARCHES_PER_RUN + EXTRA_PRIVATE_LIMIT:
+    if not isinstance(metrics, dict) or not SEARCHES_PER_RUN <= len(metrics) <= SEARCHES_PER_RUN + LOCAL_SPARE_LIMIT:
         return []
     counts = [_valid_fresh_query_counts(m) for m in metrics.values()]
     if any(not c or c[0] > 250 for c in counts):
@@ -265,12 +281,18 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     total, pages, details = (previous.get(k) for k in (
         'requests_attempted_total','search_pages_requested','detail_pages_attempted'))
     if (any(type(n) is not int for n in (total, pages, details))
-            or not 28 <= pages <= 46 or not 30 <= details <= MAX_PER_RUN
+            or not 28 <= pages <= MAX_TOTAL_REQUESTS - MIN_DETAIL_RESERVE or not 30 <= details <= MAX_PER_RUN
             or total != pages + details or total > MAX_TOTAL_REQUESTS):
         return []
     # Reserve one detail slot for every eligible backlog item. A single
     # waiting car previously shut off the entire extra discovery budget.
-    limit = min(EXTRA_PRIVATE_LIMIT, (MAX_TOTAL_REQUESTS - total - ready_backlog) // 3)
+    # When plenty of checks went unused, redistribute *within* the same
+    # 145-request ceiling. Count deliveries and usable local observations.
+    local = (previous.get('radius_km') == TARGET_RADIUS_KM
+             and previous.get('new_deliveries_acknowledged') < DISCOVERY_EXPAND_BELOW
+             and sum(c[2] for c in counts) < DISCOVERY_EXPAND_BELOW)
+    limit = min(LOCAL_SPARE_LIMIT if local else EXTRA_PRIVATE_LIMIT,
+                (MAX_TOTAL_REQUESTS - total - ready_backlog) // 3)
     if limit <= 0:
         return []
     recent = history[-7:] if isinstance(history, list) else []
@@ -319,6 +341,32 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
                 result.append(term)
                 makes.add(make)
         result.extend(term for term in options if term not in result)
+    if local:
+        # Keep productive terms, then try distinct engine families before
+        # repeating model/year combinations that returned only old listings.
+        checked = {term for rank,term in choices if rank[0] == 0}
+        proven_terms = [term for term in result if term in checked]
+        pool = []
+        for pos, term in enumerate(PRIVATE_ENGINE_SEARCHES):
+            if term in metrics or term in plan:
+                continue
+            seen = [(i, rec[term]) for i,rec in enumerate(recent)
+                    if isinstance(rec, dict) and term in rec]
+            last, item = seen[-1] if seen else (-1, None)
+            known = checked_query_yield(item) if seen else None
+            if seen and not _valid_fresh_query_counts(item):
+                continue
+            hits = known[1] if known else 0
+            if seen and not hits and last >= len(recent)-3:
+                continue
+            pool.append(((-hits, last, (pos-slot*5) % len(PRIVATE_ENGINE_SEARCHES)),term))
+        terms = [term for _,term in sorted(pool)]
+        # First pass across all five makes. Keep some slots for other
+        # budget models so one successful family cannot crowd out discovery.
+        leading = list(dict.fromkeys(t.split()[1] for t in terms))
+        diversified = [next(t for t in terms if t.split()[1]==make) for make in leading]
+        exploration = list(dict.fromkeys(diversified+terms))[:min(10, (limit+1)//2)]
+        result = list(dict.fromkeys(proven_terms+exploration+result+terms))
     return result[:limit]
 
 
@@ -328,7 +376,7 @@ def continue_spare_searches(metrics, errors, requests, *, previous_details=0, ba
     if (any(type(n) is not int or n < 0 for n in (requests, previous_details, backlog, extra_done))
             or requests + 1 + previous_details + backlog + 2 * (extra_done + 1) > MAX_TOTAL_REQUESTS):
         return False
-    if errors or requests >= MAX_TOTAL_REQUESTS - 90:
+    if errors or requests >= MAX_TOTAL_REQUESTS - MIN_DETAIL_RESERVE:
         return False
     fresh = 0
     for row in metrics.values():
@@ -674,7 +722,8 @@ class PageParser(HTMLParser):
                 self.pagination_controls.add(int(label.group(1)))
                 self.has_second_page_button = 2 in self.pagination_controls
         kind = ('description' if 'Description-module-description' in classes else
-                'location' if 'SellerLocationSection-module-locationName' in classes else
+                'location' if any(c == 'SellerLocationSection-module-locationName' or
+                                c.startswith('SellerLocationSection-module-locationName_') for c in classes) else
                 'apk' if 'QualityMark-module-title' in classes else None)
         if kind:
             self.detail_stack.append({'kind': kind, 'depth': 1, 'parts': []})
@@ -2436,17 +2485,26 @@ def extract_fields(page, listing_url=None):
         if unit in ('kmt', 'km', 'kilometer', 'kilometre'):
             result['mileage'] = mileage.get('value')
     result['year'] = obj.get('vehicleModelDate')
-    address = obj.get('address')
-    if isinstance(address, dict):
-        result['location'] = address.get('addressLocality')
+    # Read only locality fields tied to this listing, never arbitrary page text.
+    names = [place_label(obj.get('address'))]
+    for owner in [obj.get('seller')] + [o.get('seller') for o in offers]:
+        if isinstance(owner, dict):
+            names.append(place_label(owner.get('address')))
+    for offer in offers:
+        place = offer.get('availableAtOrFrom')
+        if isinstance(place, dict):
+            names.append(place_label(place.get('address')))
     descriptions = page.detail_blocks.get('description', [])
     if len(descriptions) == 1 and obj:
         result['description'] = descriptions[0][:20000]
         result['description_source'] = 'pagina_tekst'
         result['description_complete'] = len(descriptions[0]) <= 20000
-    locations = page.detail_blocks.get('location', [])
-    if len(set(locations)) == 1:
-        result['location'] = locations[0]
+    names = [place_label(v) for v in page.detail_blocks.get('location', [])] + names
+    names = [v for v in names if v]
+    if len({place_key(v) for v in names}) == 1:
+        result['location'] = names[0]
+    elif names:
+        result['location_excluded'] = True
     result['apk_text'] = ' '.join(page.detail_blocks.get('apk', []))
     result['fuel_type'] = (obj.get('vehicleEngine') or {}).get('fuelType') if isinstance(obj.get('vehicleEngine'), dict) else None
     result['transmission'] = obj.get('vehicleTransmission')
@@ -2467,9 +2525,11 @@ def extract_fields(page, listing_url=None):
         location = location if isinstance(location, dict) else {}
         result['seller_name'] = seller.get('name') or result['seller_name']
         result['seller_platform_type'] = seller.get('sellerType')
-        result['location'] = location.get('cityName') or result['location']
+        local = place_label(location) or place_label(seller.get('address'))
+        conflict = bool(local and result['location'] and place_key(local) != place_key(result['location']))
+        result['location'] = local or result['location']
         result['distance_almere_m'] = distance_almere_m(location)
-        result['location_excluded'] = unsuitable_location(location) or (
+        result['location_excluded'] = conflict or bool(result.get('location_excluded')) or unsuitable_location(location) or (
             ('latitude' in location or 'longitude' in location) and result['distance_almere_m'] is None)
         # A non-empty string such as "false" is not a reservation. Unknown
         # wire formats are incomplete evidence, never proof of withdrawal.
@@ -3834,6 +3894,13 @@ def main():
     extra_terms = spare_private_searches(selected_queries, previous_status, metric_history,
                                          scan_slot, affordable_backlog_ready_at_start)
 
+    # Cold integrations have no delivery history. Check a single family
+    # per preferred make only if ordinary searches show active local stock.
+    cold_extra = (not previous_status and not affordable_backlog_ready_at_start
+                  and len(selected_queries) == SEARCHES_PER_RUN)
+    if cold_extra:
+        extra_terms = list(PRIVATE_ENGINE_SEARCHES)[:5]
+
     search_cards_skipped_over_budget = 0
     search_cards_with_visible_price = 0
     search_cards_with_year = 0
@@ -3862,6 +3929,7 @@ def main():
     live_search_facts = {}
     outside_radius_ids = set()
     radius_unverified = set()
+    missing_place_ids = set()
     live_distance_cards = {}
     radius_accepted = set()
     search_price_signals = {}
@@ -3881,8 +3949,10 @@ def main():
     blocked_http_status = None
     for query_index, term in enumerate(selected_queries + extra_terms):
         if term in extra_terms:
+            if cold_extra and not live_distance_cards:
+                break
             if not continue_spare_searches(query_metrics, search_errors, search_requests,
-                    previous_details=previous_status.get('detail_pages_attempted'),
+                    previous_details=0 if cold_extra else previous_status.get('detail_pages_attempted'),
                     backlog=affordable_backlog_ready_at_start, extra_done=query_index-SEARCHES_PER_RUN):
                 break
         if global_backoff > time.time() or time.monotonic() - started >= MAX_RUN_SECONDS:
@@ -4469,7 +4539,16 @@ def main():
                     if card.get(field):
                         data[field] = card[field]
             local_id = listing_id(link)
-            distance = matched_almere_distance(data, live_distance_cards.get(local_id, {}))
+            # Use only the same listing's *current* card. A pending queue can
+            # contain a stale place after an edit or a move to a new town.
+            observed = live_distance_cards.get(local_id, {})
+            local_name = place_label(data.get('location'))
+            if not local_name and not data.get('location_excluded'):
+                local_name = place_label(observed.get('location'))
+            if not local_name:
+                missing_place_ids.add(local_id)
+            data['location'] = local_name
+            distance = matched_almere_distance(data, observed) if local_name else None
             data['distance_almere_m'] = distance
             if distance is None:
                 radius_unverified.add(local_id)
@@ -4477,8 +4556,6 @@ def main():
                 outside_radius_ids.add(local_id)
             else:
                 radius_accepted.add(local_id)
-            if not data.get('location') and isinstance(card.get('location'), str):
-                data['location'] = card['location']
             if card.get('mileage_km') is not None:
                 data['search_card_mileage_hint_km'] = card['mileage_km']
             if data.get('reserved') is True or data.get('unavailable') is True:
@@ -4940,6 +5017,11 @@ def main():
         'checked_at': datetime.now(timezone.utc).isoformat(),
         'scan_started_at': run_now.isoformat(),
         'radius_km': TARGET_RADIUS_KM,
+        'engine_searches': sum(q in PRIVATE_ENGINE_SEARCHES and m.get('http_status') == 200
+                               for q,m in query_metrics.items()),
+        'engine_new_private_with_km': sum(m.get('new_budget_private_with_km',0)
+                                        for q,m in query_metrics.items() if q in PRIVATE_ENGINE_SEARCHES),
+        'locality_missing': sum(1 for key in radius_unverified if key in missing_place_ids),
         'radius_outside': len(outside_radius_ids),
         'radius_detail_unknown': len(radius_unverified),
         'radius_detail_inside': len(radius_accepted),

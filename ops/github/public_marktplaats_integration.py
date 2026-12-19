@@ -20,6 +20,7 @@ SAFE_COUNTERS = (
     "search_pages_requested", "detail_pages_attempted",
     "requests_attempted_total", "search_errors", "detail_errors",
     "radius_km", "radius_outside", "radius_detail_unknown", "radius_detail_inside",
+    "engine_searches", "engine_new_private_with_km", "locality_missing",
     "fixed_private_candidates", "fixed_private_candidates_with_market_comparisons",
 )
 
@@ -28,7 +29,7 @@ def local_quality(root: Path, status: dict) -> dict:
     """Run the actual selection and export locally. No upload or sent-ID history."""
     import hunter_feed
     import hunter_pro_export
-    from marktplaats_data import within_almere_radius
+    from marktplaats_data import within_almere_radius, place_label
 
     if status.get("radius_km") != 60:
         raise ValueError("unexpected radius")
@@ -41,7 +42,7 @@ def local_quality(root: Path, status: dict) -> dict:
     if feed.get("archived") or not all(within_almere_radius(r) for r in feed["cars"]):
         raise ValueError("invalid feed")
     cars = hunter_pro_export.build_payload(feed, limit=100)["candidates"]
-    if not all(within_almere_radius(r) for r in cars) or len({r["id"] for r in cars}) != len(cars):
+    if not all(within_almere_radius(r) and place_label(r.get("location_label")) for r in cars) or len({r["id"] for r in cars}) != len(cars):
         raise ValueError("invalid selection")
     return {
         "eligible_before_delivery_history": len(cars),

@@ -604,7 +604,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 "count": 1, "cars": [{
                     "url": "https://www.marktplaats.nl/v/auto-s/opel/m12345678-test",
                     "title": "TEST Opel Corsa 2008", "seller_type": "particulier",
-                    "distance_almere_m":1200, "price_type": "FIXED", "price": 950,
+                    "location":"Almere", "distance_almere_m":1200, "price_type": "FIXED", "price": 950,
                     "checked_at": now.isoformat(), "year": 2008,
                     "mileage_km": 195000,
                 }],
@@ -654,7 +654,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
                 "url": "https://www.marktplaats.nl/v/auto-s/opel/m"
                        + str(87654000 + n) + "-corsa-test",
                 "title": "TEST Opel Corsa 2012 " + str(n),
-                "seller_type": "particulier", "distance_almere_m":1200, "price_type": "FIXED",
+                "seller_type": "particulier", "location":"Almere", "distance_almere_m":1200, "price_type": "FIXED",
                 "price": 850 + n, "year": 2012, "mileage_km": 160000,
                 "checked_at": now.isoformat(),
                 "potential_category": "vaste_prijs",
@@ -747,7 +747,7 @@ class StandaloneRuntimeTests(unittest.TestCase):
             items = [{"url": "https://www.marktplaats.nl/v/auto-s/opel/m"
                       + str(65432000+n) + "-test",
                       "title": "TEST Opel Corsa", "seller_type": "particulier",
-                      "distance_almere_m":1200, "price_type": "FIXED", "price": 700+n,
+                      "location":"Almere", "distance_almere_m":1200, "price_type": "FIXED", "price": 700+n,
                       "year": 2010, "mileage_km": 180000,
                       "checked_at": now.isoformat()} for n in range(50)]
             feed = {"version": 1, "generated_at": now.isoformat(),

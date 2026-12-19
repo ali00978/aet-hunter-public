@@ -22,6 +22,42 @@ def vehicle(url=URL, price=1250, **fields):
             'offers': {'price': price, 'priceCurrency': 'EUR'}, **fields}
 
 class AlmereRadiusTests(unittest.TestCase):
+    def test_only_real_towns_in_local_exports(self):
+        from hunter_pro_export import candidate
+        car = dict(url=URL, title='Opel Corsa', price_type='FIXED', price=1400,
+                   checked_at=datetime.now(timezone.utc).isoformat(),
+                   seller_type='particulier', mileage_km=150000, distance_almere_m=1500)
+        for label in ('onbekend', 'Locatie onbekend', 'NL', 'Nederland', ' - ', None,
+                      '1234 AB', 'Op aanvraag', 'https://example.test', 'Adres 12'):
+            self.assertIsNone(candidate(dict(car, location=label)))
+        self.assertEqual(candidate(dict(car,location=' Almere  (FL) '))['location_label'], 'Almere')
+        self.assertEqual(scanner.place_label("'s-Graveland"), "'s-Graveland")
+        self.assertEqual(scanner.matched_almere_distance(dict(location='Almere (FL)'),
+                         dict(location='Almere', distance_almere_m=501)), 501)
+        self.assertIsNone(scanner.matched_almere_distance(dict(location='Almere'),
+                          dict(location='Weesp',distance_almere_m=501)))
+
+    def test_locality_from_listing_offer_or_rendered_seller_block(self):
+        item=vehicle()
+        item['offers']['availableAtOrFrom']={'address':{'addressLocality':'Almere'}}
+        html=page([item])
+        self.assertEqual(scanner.extract_fields(scanner.parse(html),URL)['location'],'Almere')
+        markup='<div class="SellerLocationSection-module-locationName_9ds"><span>Weesp</span></div>'
+        one=scanner.extract_fields(scanner.parse(page([vehicle()])+markup),URL)
+        self.assertEqual(one['location'],'Weesp')
+        self.assertTrue(scanner.extract_fields(scanner.parse(html+markup),URL)['location_excluded'])
+
+    def test_measured_loss_stays_out_of_new_delivery(self):
+        from hunter_pro_export import build_payload
+        stamp=datetime.now(timezone.utc).isoformat()
+        car=dict(location="Almere",distance_almere_m=300, url=URL, title='Opel Corsa',
+                 seller_type='particulier',mileage_km=136000,year=2010,price=1900,
+                 price_type='FIXED',checked_at=stamp,market_comparison=dict(sample_size=4,
+                 median_asking_price_eur=2600,status='indicatieve_vraagprijzen'),
+                 trade_estimate=dict(resale_eur=2100,costs_eur=500,target_eur=500))
+        out=build_payload(dict(version=1,cars=[car,dict(car,url=OTHER,price=850)]))
+        self.assertEqual([x['url'] for x in out['candidates']],[OTHER])
+
     def test_radius_uses_advertised_position_not_browser_postcode(self):
         # Independent PROJ WGS84 reference at 59,999.8 m and 60,000.2 m.
         def point(lat,lon,**extra):
@@ -99,7 +135,7 @@ class MarktplaatsTests(unittest.TestCase):
             return f'https://www.marktplaats.nl/v/auto-s/opel/m{345640+i}-corsa'
         now = datetime.now(timezone.utc)
         def record(i):
-            return dict(distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+            return dict(location="Almere",distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
                         price=1250 if not i else 3700, mileage_km=130000,
                         seller_type='particulier', checked_at=now.isoformat(),
                         year=2011, description='Nette auto. '*25, description_source='pagina_tekst')
@@ -145,7 +181,7 @@ class MarktplaatsTests(unittest.TestCase):
         def url(i):
             return f'https://www.marktplaats.nl/v/auto-s/opel/m{345620+i}-corsa'
         def record(i):
-            return dict(distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
+            return dict(location="Almere",distance_almere_m=1200,url=url(i), title="Opel Corsa 1.2 benzine", price_type='FIXED',
                         price=1250 if not i else 3700, mileage_km=130000,
                         seller_type='onbekend' if not i else 'handelaar',
                         year=2011 if not i or i>=38 else 2017, description='Nette auto. '*25,
@@ -1525,6 +1561,30 @@ class PrivateEvidenceOrderTests(unittest.TestCase):
         self.assertNotIn("mileage_km",facts[missing])
 
 class BudgetRotationTests(unittest.TestCase):
+    def test_thin_local_scan_reuses_only_idle_requests_for_other_models(self):
+        # Aggregate shape of a 46-page, 50-detail production scan.
+        plan=list(scanner.PRIVATE_YEAR_SEARCHES)[:20]+['ordinary '+str(i) for i in range(8)]
+        prior={q:dict(http_status=200,unique_cards_seen=30,affordable_private_cards=3,
+                     unseen_affordable_private_cards=int(i<3)) for i,q in enumerate(plan)}
+        state=dict(scan_health='ok', radius_km=60, new_deliveries_acknowledged=2,
+                   search_pages_requested=46, detail_pages_attempted=50,
+                   requests_attempted_total=96,query_metrics=prior)
+        def pick(**changes):
+            return scanner.spare_private_searches(plan,{**state,**changes},[prior],0,0)
+        extra=pick()
+        self.assertEqual(len(set(extra)),16)
+        self.assertEqual(len({t.split()[1] for t in extra if t in scanner.PRIVATE_ENGINE_SEARCHES}),5)
+        self.assertTrue(set(extra).isdisjoint(plan))
+        self.assertTrue(all(scanner.public_search_url(t).startswith(scanner.BASE+'/l/auto-s/') for t in extra))
+        self.assertEqual(len(pick(radius_km=None)),8)
+        self.assertFalse(pick(blocked_this_run=True))
+        self.assertFalse(pick(new_deliveries_acknowledged=50))
+        self.assertFalse(pick(search_errors=1))
+        self.assertFalse(scanner.continue_spare_searches(prior,0,55,previous_details=50,extra_done=15))
+        self.assertTrue(scanner.continue_spare_searches(prior,0,54,previous_details=50,extra_done=15))
+        self.assertTrue(pick(search_pages_requested=54,requests_attempted_total=104))
+        self.assertFalse(pick(search_pages_requested=56,requests_attempted_total=106))
+
     def test_saturated_primary_queries_use_spare_model_year_slots_without_retries(self):
         def row(n):
             return dict(http_status=200,unique_cards_seen=30,affordable_private_cards=8,

@@ -8,7 +8,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
-from marktplaats_data import parse_mileage, photo_urls, seller_evidence, within_almere_radius
+from marktplaats_data import parse_mileage, photo_urls, seller_evidence, within_almere_radius, place_label
 
 FORMAT="aet-pro.hunter.v1"
 DEST=Path(os.environ.get("AET_HUNTER_STATE_DIR", Path(__file__).resolve().parent))/"hunter_pro_export.json"
@@ -82,6 +82,8 @@ def reference_observations(comparison, links, year, km, checked):
 
 def candidate(row,archive=False):
     if not within_almere_radius(row) or row.get("reserved") or row.get("unavailable") or row.get("severe_technical_risk"):return None
+    city = place_label(row.get("location"))
+    if not city or row.get("location_excluded"):return None
     minutes = row.get("driving_minutes_from_almere")
     if clearly_outside_almere_area(row.get("location")) or (amount(minutes) and minutes > 90):return None
     locator=canonical(row.get("url"))
@@ -154,7 +156,7 @@ def candidate(row,archive=False):
     result={
         "id":"marktplaats:"+id_,"source":"marktplaats","listing_id":id_,"url":url,
         "title":str(row.get("title") or "Auto")[:220],"year":year,"mileage_km":km,
-        "seller_classification":seller,"location_label":str(row.get("location") or "")[:120],
+        "seller_classification":seller,"location_label":city,
         "category":str(row.get("potential_category") or "onderzoek")[:70],
         "rank":row.get("potential_rank") if isinstance(row.get("potential_rank"),int) else None,
         "price_type":"search_card_unverified" if search else "advertised_fixed" if fixed is not None else "minimum_bid",
@@ -252,9 +254,22 @@ def build_payload(feed, known_fingerprints=None, limit=30):
         if known_fingerprints is not None and item["id"] in known_fingerprints:
             continue  # Strict new-only delivery; never resend old IDs.
         if item["price_type"]=="advertised_fixed":
+            # Never spend delivery capacity on a measured loss. The scanner
+            # archive and rechecks still preserve the observation for comparison.
+            estimate = item.get("trade_estimate")
+            if not feed.get("archived") and estimate and estimate["net_eur"] <= 0:
+                continue
             fixed_entries.append(item)
         elif item["price_type"]=="minimum_bid":
             bid_entries.append(item)
+    # Stable within tiers: retain scanner ordering. Never let an unpriced
+    # research card or a below-target estimate displace a supported margin.
+    def buying_order(item):
+        estimate = item.get("trade_estimate") or {}
+        supported = item.get("financial_tier") in ("uitstekend", "mogelijk")
+        return (not supported, item["deal_class"] == "onderzoek",
+                -estimate.get("net_eur", 0) if supported else 0)
+    fixed_entries.sort(key=buying_order)
     max_bids=min(2,limit//25,len(fixed_entries)//19)
     entries=(fixed_entries[:limit]+bid_entries[:min(max_bids,max(0,limit-len(fixed_entries)))])[:limit]
     revision=hashlib.sha256(json.dumps(sorted((x["id"],x["content_hash"]) for x in entries),separators=(",",":")).encode()).hexdigest()
