@@ -1858,6 +1858,97 @@ class ControlledPaginationTests(unittest.TestCase):
         self.assertEqual(metrics['term']['fresh_priced_private_with_km'], 2)
 
 
+class LocalBidResearchTests(unittest.TestCase):
+    def bid(self, n, **changes):
+        url = URL.replace('m123', 'm' + str(9000+n))
+        card = dict(url=url, title='Opel Corsa', price_type='MIN_BID', price=None,
+                    minimum_bid_eur=1450, location='Almere', distance_almere_m=1050,
+                    year=2013, mileage_km=130000, seller_type='particulier')
+        return url, dict(card, **changes)
+
+    def test_stronger_card_uses_only_a_weak_bid_slot(self):
+        fixed, weak, reference, strong, preferred, unknown = [
+            self.bid(0, price_type='FIXED', price=1200), self.bid(1, year=None),
+            self.bid(2, price_type='FIXED', price=3700), self.bid(3),
+            self.bid(4, distance_almere_m=60000, mileage_km=330000),
+            self.bid(5, seller_type='onbekend')]
+        facts = dict([fixed, weak, reference, strong, preferred, unknown])
+        selected = [fixed[0], weak[0], reference[0], strong[0]]
+        plan, promoted = scanner.prioritize_local_bid_checks(
+            selected, facts, facts, {}, {}, 1000, set(), set())
+        self.assertEqual(plan, [fixed[0], preferred[0], reference[0], strong[0]])
+        self.assertEqual(promoted, {'m9004'})
+        self.assertEqual(selected[1], weak[0])
+        self.assertIsNone(facts[plan[1]]['price'])
+        self.assertFalse(scanner.verified_purchase_observation(facts[plan[1]]))
+        self.assertEqual(scanner.detail_research_category(plan[1], facts),'bid_or_request')
+
+    def test_no_promotions_for_stale_unusable_or_already_known_adverts(self):
+        weak, good = self.bid(0, mileage_km=None), self.bid(1)
+        candidate = good[0]
+        stale = candidate.replace('-corsa','-oude-titel')
+        for changes in (dict(distance_almere_m=60001), dict(distance_almere_m=None),
+                        dict(location='Onbekend'),dict(price_type='ON_REQUEST'),
+                        dict(minimum_bid_eur=349),dict(minimum_bid_eur=True),
+                        dict(minimum_bid_eur=3001),dict(minimum_bid_eur=float('nan')),
+                        dict(seller_platform_type='business'),dict(reserved=True),
+                        dict(mileage_km=330001),dict(year=None),dict(unavailable=True),
+                        dict(price=450),dict(title='Opel Corsa motor defect')):
+            facts = dict([weak, self.bid(1, **changes)])
+            self.assertEqual(scanner.prioritize_local_bid_checks(
+                [weak[0]], facts, facts, {}, {}, 1000, set(), set()), ([weak[0]], set()), changes)
+        facts = dict([weak,good])
+        for opts in (dict(live_facts={}),dict(history={stale:'2025-01-01T00:00:00Z'}),
+                     dict(delivered_ids={'marktplaats:m9001'}),dict(cached_urls={stale}),
+                     dict(cached_urls={weak[0]}),dict(cooldown={stale:2000}),dict(limit=0)):
+            args = dict(live_facts=facts,history={},cooldown={},now_ts=1000,
+                        delivered_ids=set(),cached_urls=set())
+            args.update(opts)
+            self.assertEqual(scanner.prioritize_local_bid_checks(
+                [weak[0]], facts, **args), ([weak[0]], set()), opts)
+
+    def test_never_expands_a_plan_or_repeats_a_listing_id(self):
+        weak = dict(self.bid(n, mileage_km=None) for n in range(8))
+        good = dict(self.bid(n) for n in range(10,17))
+        first = next(iter(good))
+        facts = {**weak, **good, first.replace('-corsa','-nieuw'):good[first]}
+        plan, promoted = scanner.prioritize_local_bid_checks(
+            list(weak), facts, facts, {}, {}, 1000, set(), set(), limit=100)
+        self.assertEqual((len(plan),len(promoted),len({scanner.listing_id(u) for u in plan})),(8,4,8))
+        self.assertEqual(scanner.prioritize_local_bid_checks(
+            [], facts, facts, {}, {}, 1000, set(), set()), ([], set()))
+
+    def test_scan_counts_only_fixed_prices_confirmed_on_detail(self):
+        cards = dict(self.bid(n, mileage_km=None, minimum_bid_eur=400+n) for n in range(8))
+        target, good = self.bid(20, minimum_bid_eur=1700)
+        cards[target] = good
+        for fixed in (False, True):
+            fetched = []
+            def read(url):
+                if '/v/' in url:
+                    fetched.append(url)
+                return '<html></html>',url,200
+            def detail(_, listing_url):
+                row = dict(cards[listing_url],description='Nette auto. '*25,
+                           description_source='pagina_tekst')
+                if fixed and listing_url == target:
+                    row.update(price=2250,price_type='FIXED',minimum_bid_eur=None)
+                return row
+            with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp), \
+                    contextlib.redirect_stdout(io.StringIO()), patch.object(scanner,'fetch',side_effect=read), \
+                    patch.object(scanner.time,'sleep'), patch.object(scanner,'search_page_records',return_value=cards), \
+                    patch.object(scanner,'extract_fields',side_effect=detail):
+                scanner.main()
+                stats = json.loads(scanner.STATUS.read_text())
+                self.assertEqual(len(fetched),scanner.BID_RESEARCH_DETAIL_CAP)
+                self.assertEqual(fetched.count(target),1)
+                self.assertEqual(stats['local_bid_research_checked'],1)
+                self.assertEqual(stats['local_bid_research_fixed_private'],int(fixed))
+                rows = json.loads(scanner.OUTPUT.read_text())
+                prices = [v['price'] for v in rows if v['url']==target and v['price_type']=='FIXED']
+                self.assertEqual(prices, [2250] if fixed else [])
+
+
 class LocalSearchMixTests(unittest.TestCase):
     @staticmethod
     def measurement(n, followup=False):

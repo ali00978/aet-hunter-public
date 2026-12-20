@@ -3106,6 +3106,64 @@ def detail_research_category(url, facts):
     return 'unknown'
 
 
+def prioritize_local_bid_checks(selected, facts, live_facts, history, cooldown, now_ts,
+                                delivered_ids, cached_urls, limit=4):
+    """Trade weak bid research slots for complete, current local listings.
+
+    Only the detail page can confirm a new fixed price. Do not spend a
+    purchase or reference slot, add requests or infer a price from a bid.
+    """
+    plan = list(selected)
+    if limit <= 0:
+        return plan, set()
+    slots = [i for i, url in enumerate(plan)
+             if detail_research_category(url, facts) == 'bid_or_request']
+    if not slots:
+        return plan, set()
+    selected_ids = {listing_id(u) for u in plan}
+    checked = {listing_id(u) for u in history}
+    cached = {listing_id(u) for u in cached_urls}
+
+    def evidence(url):
+        card = live_facts.get(url)
+        if (not isinstance(card, dict) or card.get('price_type') != 'MIN_BID'
+                or not within_almere_radius(card) or not place_label(card.get('location'))
+                or card.get('price') is not None or not approved_listing_brand(url)
+                or detail_research_category(url, facts) != 'bid_or_request'):
+            return None
+        floor = card.get('minimum_bid_eur')
+        if not finite_numeric_state(floor) or not 350 <= floor <= MAX_BUY_PRICE:
+            return None
+        year, km, warnings = search_card_vehicle_hints(card)
+        if not year or not km or warnings or not 0 < km <= MAX_PURCHASE_MILEAGE_KM:
+            return None
+        seller = seller_evidence(card)['seller_type']
+        if seller == 'handelaar' or unsafe_for_purchase_shortlist(card):
+            return None
+        return (seller != 'particulier', year < MIN_YEAR, km > 250000,
+                card['distance_almere_m'])
+
+    # Keep refreshes of archived vehicles and well-documented bids in place.
+    weak = [i for i in slots if listing_id(plan[i]) not in cached
+            and evidence(plan[i]) is None]
+    if not weak:
+        return plan, set()
+    available = [u for u in facts if u in live_facts and listing_id(u) not in selected_ids
+                 and listing_id(u) not in cached
+                 and newly_found_affordable_search_card(u, checked, delivered_ids)]
+    ranked = []
+    for url in choose_detail_links(available, history, cooldown, now_ts,
+                                   limit=len(available), cached_urls=cached_urls):
+        rank = evidence(url)
+        if rank is not None:
+            ranked.append((rank, url))
+    replacements = set()
+    for i, (_, url) in zip(weak[:min(limit, 4)], sorted(ranked)):
+        plan[i] = url
+        replacements.add(listing_id(url))
+    return plan, replacements
+
+
 def bound_detail_research_mix(
         selected, facts, limit, bid_limit=BID_RESEARCH_DETAIL_CAP,
         reference_limit=REFERENCE_DETAIL_CAP, unknown_limit=UNKNOWN_DETAIL_CAP):
@@ -4504,6 +4562,9 @@ def main():
     detail_slots_refilled = len(detail_links) - detail_count_before_refill
     detail_links, detail_selection_mix = bound_detail_research_mix(
         detail_links, search_facts, detail_budget)
+    detail_links, local_bid_ids = prioritize_local_bid_checks(
+        detail_links, search_facts, live_search_facts, last_checked, cooldown,
+        time.time(), delivered_to_pro, cached_urls, limit=0 if run_blocked else 4)
     # Reuse a few slots released by the final cap without more requests than
     # already budgeted. Price references favor models with pending valuations.
     reference_model_targets = set()
@@ -5114,6 +5175,10 @@ def main():
         'local_budget_fixed_cards': len(local_fixed),
         'local_new_budget_fixed_cards': len(new_local),
         'local_new_budget_parsed': len(new_local & parsed_detail_ids),
+        'local_bid_research_checked': len(local_bid_ids & parsed_detail_ids),
+        'local_bid_research_fixed_private': len({
+            listing_id(r['url']) for r in results
+            if listing_id(r['url']) in local_bid_ids and verified_purchase_observation(r)}),
         'radius_km': TARGET_RADIUS_KM,
         'local_model_pages': sum(q in LOCAL_MODEL_SEARCHES and m.get('http_status') == 200
                                  for q,m in query_metrics.items()),
