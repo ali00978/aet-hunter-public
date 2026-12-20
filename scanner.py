@@ -107,7 +107,24 @@ PRIVATE_ENGINE_SEARCHES = {
         PRIVATE_BRAND_SEARCHES[f'particulier {brand}'] + 'q/' + terms[pos].replace(' ', '+') + '/'
     for pos in range(6) for brand,terms in PRIVATE_ENGINE_GROUPS.items()
 }
-PRIVATE_SEARCH_URLS = {**PRIVATE_ENGINE_SEARCHES, **PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
+# Private listings for inexpensive models of other already allowed makes.
+# No category name is taken as proof of the seller type, price or location.
+LOCAL_MODELS = {
+    'citroen': ('c1 1.0', 'c3', 'c2', 'xsara', 'c3 1.4'),
+    'suzuki': ('swift', 'alto 1.0', 'wagon r', 'splash', 'ignis'),
+    'fiat': ('punto', 'panda 1.2', '500 1.2', 'grande punto', 'seicento'),
+    'ford': ('fiesta', 'focus', 'fusion', 'ka 1.2', 'fiesta 1.3'),
+    'hyundai': ('getz', 'i20', 'atos', 'i10 1.1', 'matrix'),
+    'kia': ('rio', 'picanto 1.0', 'ceed', 'picanto 1.1', 'cerato'),
+    'skoda': ('fabia', 'fabia 1.4', 'octavia', 'roomster', 'citigo'),
+    'seat': ('ibiza', 'leon', 'arosa', 'ibiza 1.4', 'cordoba'),
+}
+LOCAL_MODEL_SEARCHES = {
+    f'particulier {make} {model}':
+        f'{BASE}/l/auto-s/{make}/f/particulier/10898/q/{model.replace(" ", "+")}/'
+    for make, models in LOCAL_MODELS.items() for model in models if make in ALLOWED_BRANDS
+}
+PRIVATE_SEARCH_URLS = {**LOCAL_MODEL_SEARCHES, **PRIVATE_ENGINE_SEARCHES, **PRIVATE_BRAND_SEARCHES, **PRIVATE_YEAR_SEARCHES,
                        **PRIVATE_MODEL_SEARCHES, **BUDGET_SEARCHES, **PRIVATE_MODEL_YEARS}
 PRIVATE_DISCOVERY_TARGET = 50
 DISCOVERY_EXPAND_BELOW = 25
@@ -254,6 +271,59 @@ def acquisition_plan(queries, previous, protected, scan_slot):
     return plan
 
 
+def local_model_rotation(plan, recent, slot, limit):
+    """Reuse successful private searches before repeating a dry year/engine.
+
+    Only allow internally defined public routes. Keep a free lane for unseen
+    models, prefer verified affordable details per page (not raw card count),
+    and never promote a previously successful query after a new zero.
+    """
+    if not limit:
+        return []
+    pool = []
+    for pos, term in enumerate(PRIVATE_SEARCH_URLS):
+        if term in plan:
+            continue
+        rows = [(i, snapshot[term]) for i, snapshot in enumerate(recent)
+                if isinstance(snapshot, dict) and term in snapshot]
+        if rows:
+            last, latest = rows[-1]
+            verified = checked_query_yield(latest)
+            if not verified or not verified[1] or term in PRIVATE_BRAND_SEARCHES:
+                continue
+            # One request for page one, one more when a follow-up was used.
+            hits, pages = 0, 0
+            for _, record in rows[-3:]:
+                counts = _valid_fresh_query_counts(record)
+                if not counts or not 1 <= counts[0] <= 250:
+                    continue
+                sample = checked_query_yield(record)
+                hits += sample[1] if sample else 0
+                pages += 1 + int('followup_page' in record)
+            rank = (0, -hits / (pages + 1), -verified[1], last, pos)
+        elif term in LOCAL_MODEL_SEARCHES:
+            # Cycle makes and model families independently, including after
+            # a delayed schedule. An untried model never beats measured hits.
+            _, brand, name = term.split(' ', 2)
+            models = LOCAL_MODELS[brand]
+            make = list(LOCAL_MODELS).index(brand)
+            rank = (1, (models.index(name) - slot - make) % len(models),
+                    (make - slot * 3) % len(LOCAL_MODELS))
+        else:
+            continue
+        pool.append((rank, term))
+    picked, makes = [], set()
+    for _, term in sorted(pool):
+        make = term.split()[1]
+        if make in makes:
+            continue
+        makes.add(make)
+        picked.append(term)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
 def spare_private_searches(plan, previous, history, slot, ready_backlog):
     """Spend idle slots on previously productive affordable categories.
 
@@ -275,7 +345,14 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
     # Require real affordable supply, normal prior coverage and spare
     # request capacity. Never expand after empty/malformed source data.
     proven = measured_budget_yield(previous)
-    if not proven and (sum(c[2] for c in counts) < 1
+    # A healthy round can be completely saturated: there were local budget
+    # cars, but they were all already checked. Different models can still help.
+    saturated = (previous.get('radius_km') == TARGET_RADIUS_KM
+                 and type(previous.get('radius_detail_inside')) is int
+                 and type(previous.get('detail_pages_attempted')) is int
+                 and 0 < previous['radius_detail_inside'] <= previous['detail_pages_attempted']
+                 and any(c[1] for c in counts))
+    if not proven and ((sum(c[2] for c in counts) < 1 and not saturated)
             or sum(q in PRIVATE_SEARCH_URLS for q in metrics) < 8):
         return []
     total, pages, details = (previous.get(k) for k in (
@@ -366,7 +443,10 @@ def spare_private_searches(plan, previous, history, slot, ready_backlog):
         leading = list(dict.fromkeys(t.split()[1] for t in terms))
         diversified = [next(t for t in terms if t.split()[1]==make) for make in leading]
         exploration = list(dict.fromkeys(diversified+terms))[:min(10, (limit+1)//2)]
-        result = list(dict.fromkeys(proven_terms+exploration+result+terms))
+        # Spend up to half of idle slots on verified hits across all cohorts
+        # and a wider range of affordable cars. Preserve the preferred makes.
+        rotation = local_model_rotation(set(plan) | set(metrics), recent, slot, min(8, limit // 2))
+        result = list(dict.fromkeys(rotation+proven_terms+exploration+result+terms))
     return result[:limit]
 
 
@@ -5013,10 +5093,32 @@ def main():
     price_coverage, price_coverage_warning = non_bid_price_coverage(
         search_cards_with_visible_price, search_cards_missing_fixed_price,
         search_cards_missing_unknown_type)
+    # Per-ID funnel for search coverage. Do not mix page impressions,
+    # repeat listings, bids, unavailable stock or price references into it.
+    local_cards = {key: fact for key, fact in live_distance_cards.items()
+                   if key not in outside_radius_ids and key not in withdrawn_ids
+                   and place_label(fact.get('location'))}
+    local_fixed = {key for key, fact in local_cards.items()
+                   if fact.get('price_type') == 'FIXED'
+                   and research_entry_price(fact) is not None
+                   and not over_purchase_mileage_limit(fact)
+                   and fact.get('seller_type') != 'handelaar'}
+    new_local = {key for key in local_fixed if key not in checked_listing_ids_at_start
+                 and 'marktplaats:' + key not in delivered_to_pro}
     write_json_state(STATUS, {
         'checked_at': datetime.now(timezone.utc).isoformat(),
         'scan_started_at': run_now.isoformat(),
+        'local_unique_cards': len(local_cards),
+        'local_bidding_cards': sum(f.get('price_type') in ('MIN_BID', 'FAST_BID')
+                                   for f in local_cards.values()),
+        'local_budget_fixed_cards': len(local_fixed),
+        'local_new_budget_fixed_cards': len(new_local),
+        'local_new_budget_parsed': len(new_local & parsed_detail_ids),
         'radius_km': TARGET_RADIUS_KM,
+        'local_model_pages': sum(q in LOCAL_MODEL_SEARCHES and m.get('http_status') == 200
+                                 for q,m in query_metrics.items()),
+        'local_model_new_private_with_km': sum(m.get('new_budget_private_with_km',0)
+                                              for q,m in query_metrics.items() if q in LOCAL_MODEL_SEARCHES),
         'engine_searches': sum(q in PRIVATE_ENGINE_SEARCHES and m.get('http_status') == 200
                                for q,m in query_metrics.items()),
         'engine_new_private_with_km': sum(m.get('new_budget_private_with_km',0)

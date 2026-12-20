@@ -233,6 +233,22 @@ def candidate(row,archive=False):
     stable={k:v for k,v in result.items() if k not in ("rank","url")}
     result["content_hash"]=hashlib.sha256(json.dumps(stable,sort_keys=True,ensure_ascii=False,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     return result
+
+
+def measured_loss(row, item):
+    estimate = item.get("trade_estimate")
+    if estimate:
+        return estimate["net_eur"] <= 0
+    evidence = row.get("trade_estimate")
+    median = item.get("median_comparable_asking_price_eur")
+    if (not row.get("not_rechecked_this_run") or not amount(median)
+            or not isinstance(evidence, dict)):
+        return False
+    sale, costs = evidence.get("resale_eur"), evidence.get("costs_eur")
+    return (amount(sale) and amount(costs) and sale <= round(median * .85)
+            and round(sale - costs - item["asking_price_eur"], 2) <= 0)
+
+
 def build_payload(feed, known_fingerprints=None, limit=30):
     """Choose up to 100 unique vehicles from at most 300 locally saved cars.
     Legacy standalone v1 exports stay capped at 30. No provider calls."""
@@ -253,11 +269,15 @@ def build_payload(feed, known_fingerprints=None, limit=30):
         seen.add(item["id"])
         if known_fingerprints is not None and item["id"] in known_fingerprints:
             continue  # Strict new-only delivery; never resend old IDs.
+        # Keep uncertain sellers available to local research only. In the
+        # new-only delivery path the checkpoint may legitimately be empty.
+        if known_fingerprints is not None and item["seller_classification"] != "particulier":
+            continue
         if item["price_type"]=="advertised_fixed":
-            # Never spend delivery capacity on a measured loss. The scanner
-            # archive and rechecks still preserve the observation for comparison.
-            estimate = item.get("trade_estimate")
-            if not feed.get("archived") and estimate and estimate["net_eur"] <= 0:
+            # A retained row intentionally loses its publishable estimate.
+            # Do not let a known loss reappear as an unpriced lead next run.
+            # Recompute from the inputs, never trust cached net_eur.
+            if not feed.get("archived") and measured_loss(row, item):
                 continue
             fixed_entries.append(item)
         elif item["price_type"]=="minimum_bid":

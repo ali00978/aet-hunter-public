@@ -1856,3 +1856,65 @@ class ControlledPaginationTests(unittest.TestCase):
         self.assertEqual(scanner.checked_query_yield(metrics['term']), (4, 2))
         self.assertEqual(scanner.checked_query_yield(metrics['term'], True), (3, 1))
         self.assertEqual(metrics['term']['fresh_priced_private_with_km'], 2)
+
+
+class LocalSearchMixTests(unittest.TestCase):
+    @staticmethod
+    def measurement(n, followup=False):
+        result = dict(http_status=200, unique_cards_seen=30, affordable_private_cards=7,
+                      unseen_affordable_private_cards=n, parsed_details=7,
+                      new_details_assessed=6, new_budget_private_with_km=n)
+        if followup:
+            result['followup_page'] = 2
+        return result
+
+    def test_idle_rotation_promotes_real_details_per_page_not_cards(self):
+        hit, dilute = 'particulier opel corsa', 'particulier peugeot 107'
+        dry, broken = 'particulier fiat punto', 'particulier toyota aygo'
+        history = [{dry:self.measurement(6)}, {
+            hit:self.measurement(3), dilute:self.measurement(4, True),
+            broken:self.measurement(True), dry:self.measurement(0),
+            'unreviewed term':self.measurement(6)}]
+        chosen = scanner.local_model_rotation(set(), history, 12, 8)
+        self.assertEqual(chosen[:2],[hit,dilute])
+        self.assertTrue(set(chosen) <= scanner.PRIVATE_SEARCH_URLS.keys())
+        self.assertNotIn(dry, chosen)
+        self.assertNotIn(broken, chosen)
+        self.assertNotIn(hit, scanner.local_model_rotation({hit},history,12,8))
+        self.assertEqual(len(set(q.split()[1] for q in chosen)),8)
+
+    def test_rotate_through_all_approved_families_even_without_new_results(self):
+        prior = {q:self.measurement(0) for q in list(scanner.PRIVATE_YEAR_SEARCHES)[:28]}
+        status = dict(scan_health='ok', radius_km=60, radius_detail_inside=26,
+                      new_deliveries_acknowledged=0, search_pages_requested=46,
+                      detail_pages_attempted=50, requests_attempted_total=96,query_metrics=prior)
+        picked=set()
+        for slot in range(5):
+            terms = scanner.spare_private_searches(list(prior), status, [prior],slot,0)
+            self.assertEqual(len(set(terms)),16)
+            self.assertLessEqual(46+50+3*len(terms),scanner.MAX_TOTAL_REQUESTS)
+            self.assertTrue(all(term.split()[1] in scanner.ALLOWED_BRANDS for term in terms))
+            picked.update(set(terms) & scanner.LOCAL_MODEL_SEARCHES.keys())
+        self.assertEqual(picked, set(scanner.LOCAL_MODEL_SEARCHES))
+        for delta in [dict(radius_detail_inside=0),dict(detail_errors=1),dict(blocked_this_run=True),
+                      dict(global_backoff_active=True),dict(run_time_limit_reached=True),
+                      dict(new_deliveries_acknowledged=50)]:
+            self.assertEqual(scanner.spare_private_searches(list(prior), {**status,**delta},[prior],0,0),[])
+
+    def test_carried_loss_does_not_become_a_new_lead_without_an_estimate(self):
+        from hunter_pro_export import build_payload
+        stamp=datetime.now(timezone.utc).isoformat()
+        row=dict(url=URL, title='Opel Corsa', location='Weesp', distance_almere_m=12000,
+                 price_type='FIXED', price=1800, mileage_km=120000, year=2012, checked_at=stamp,
+                 seller_type='particulier', not_rechecked_this_run=True,
+                 market_comparison=dict(sample_size=4, median_asking_price_eur=3000,
+                                        status='indicatieve_vraagprijzen'),
+                 trade_estimate=dict(resale_eur=2200,costs_eur=400,target_eur=500,net_eur=900))
+        def offer(**changes):
+            return build_payload(dict(version=1,cars=[dict(row,**changes)]),known_fingerprints={})['candidates']
+        self.assertEqual(offer(),[])
+        self.assertEqual(offer(price=1900),[])
+        self.assertEqual(offer(price=900,seller_type='onbekend'),[])
+        positive=offer(price=900)
+        self.assertEqual(positive[0]['deal_class'],'onderzoek')
+        self.assertNotIn('trade_estimate', positive[0])

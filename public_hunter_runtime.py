@@ -357,7 +357,10 @@ def delivery_report(candidates, status, receipts, summary_file=None):
     print("marktplaats: particulier_vast_met_km=" + str(len(complete)) +
           ", met_kostenraming=" + str(len(estimated)) +
           ", marge_wacht_op_route=" + str(needs_route), flush=True)
-    for field in ("locality_missing", "engine_searches", "engine_new_private_with_km", "radius_km", "radius_outside", "radius_detail_unknown", "radius_detail_inside",
+    for field in ("local_unique_cards", "local_bidding_cards", "local_budget_fixed_cards",
+                  "local_new_budget_fixed_cards", "local_new_budget_parsed",
+                  "local_model_pages", "local_model_new_private_with_km",
+                  "locality_missing", "engine_searches", "engine_new_private_with_km", "radius_km", "radius_outside", "radius_detail_unknown", "radius_detail_inside",
                   "affordable_fixed_backlog_ready_at_start", "detail_request_budget",
                   "fresh_reference_targets", "fresh_reference_checks_planned",
                   "verified_reference_targets", "verified_reference_replacements",
